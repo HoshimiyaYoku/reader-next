@@ -502,7 +502,7 @@ mod tests {
         let api_token = account["accessToken"].as_str().unwrap();
         let text = format!(
             "第一章 开始\n一行。\n第二章 后来\n保留换行\n<b>字面文本</b>\n{}第三章 最后\n结尾。",
-            "章内分页内容。\n".repeat(30),
+            "章内分页内容。\n".repeat(60),
         );
         let book = state
             .local_txt_book_service
@@ -672,6 +672,8 @@ mod tests {
             .await
             .unwrap();
         assert!(html.contains("上一页"));
+        assert!(html.contains("下一页"));
+        assert!(html.contains("class=\"page-nav page-nav-split\""));
         assert!(html.contains("第 2 /"));
         assert!(!html.contains("保留换行"));
         assert_eq!(kindle_test_field(&html, "revision"), "1");
@@ -712,6 +714,41 @@ mod tests {
             .await
             .unwrap();
         assert!(html.contains("class=\"chapter chapter-largest\" style=\"font-size:34px\""));
+        assert_eq!(kindle_test_field(&html, "revision"), "1");
+
+        let response = client
+            .post(format!("{reader}/settings"))
+            .header("cookie", format!("{cookie}; {font_cookie}"))
+            .form(&[
+                ("csrf", &csrf[..]),
+                ("layout", "right"),
+                ("chapter", "1"),
+                ("at", at),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            format!("{base}{}", response.headers()["location"].to_str().unwrap()),
+            second_page
+        );
+        let layout_cookie = kindle_test_cookie(&response);
+        assert_eq!(layout_cookie, "reader_kindle_page_layout=right");
+        let html = client
+            .get(&second_page)
+            .header(
+                "cookie",
+                format!("{cookie}; {font_cookie}; {layout_cookie}"),
+            )
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("class=\"page-nav page-nav-right\""));
+        assert!(html.contains("class=\"chapter chapter-largest\""));
         assert_eq!(kindle_test_field(&html, "revision"), "1");
 
         let response = turn(&login_csrf, "1", "2").send().await.unwrap();

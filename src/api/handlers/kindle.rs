@@ -19,12 +19,13 @@ use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, fmt::Write, sync::OnceLock};
 
 mod pagination;
-use pagination::{chapter_page, FontSize};
+use pagination::{chapter_page, ChapterPage, FontSize};
 
 const SESSION_COOKIE: &str = "reader_kindle";
 const REMEMBER_LOGIN_MAX_AGE: i64 = 30 * 24 * 60 * 60;
 const FONT_COOKIE: &str = "reader_kindle_font";
-const FONT_COOKIE_MAX_AGE: i64 = 365 * 24 * 60 * 60;
+const PAGE_LAYOUT_COOKIE: &str = "reader_kindle_page_layout";
+const PREFERENCE_MAX_AGE: i64 = 365 * 24 * 60 * 60;
 const TOC_PAGE_SIZE: usize = 40;
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -34,7 +35,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/kindle/login", get(show_login).post(login))
         .route("/kindle/logout", post(logout))
         .route("/kindle/books/:id", get(read).post(turn_chapter))
-        .route("/kindle/books/:id/font", post(set_font))
+        .route("/kindle/books/:id/font", post(set_reading_settings))
+        .route("/kindle/books/:id/settings", post(set_reading_settings))
         .route("/kindle/books/:id/toc", get(toc))
         .layer(DefaultBodyLimit::max(8 * 1024))
         .layer(middleware::map_response(private_response))
@@ -107,11 +109,45 @@ struct ReadQuery {
 }
 
 #[derive(Deserialize)]
-struct FontForm {
+struct ReadingSettingsForm {
     csrf: String,
-    size: FontSize,
+    size: Option<FontSize>,
+    layout: Option<PageLayout>,
     chapter: usize,
     at: usize,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum PageLayout {
+    #[default]
+    Split,
+    Left,
+    Right,
+}
+
+impl PageLayout {
+    const CHOICES: [(Self, &'static str); 3] = [
+        (Self::Split, "左右分开"),
+        (Self::Left, "左手模式"),
+        (Self::Right, "右手模式"),
+    ];
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    fn from_cookie(cookie: Option<&str>) -> Self {
+        match cookie {
+            Some("left") => Self::Left,
+            Some("right") => Self::Right,
+            _ => Self::Split,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -239,10 +275,20 @@ async fn read(
     .await?;
 
     let size = FontSize::from_cookie(read_cookie(&headers, FONT_COOKIE));
+    let layout = PageLayout::from_cookie(read_cookie(&headers, PAGE_LAYOUT_COOKIE));
     let content_page = chapter_page(&content, query.at.unwrap_or(0), size);
+    let previous_chapter = index.checked_sub(1);
+    let next_chapter = next.map(|_| index + 1);
+    let has_navigation =
+        content_page.total > 1 || previous_chapter.is_some() || next_chapter.is_some();
+    let class = if has_navigation {
+        " class=\"paged-reader\""
+    } else {
+        ""
+    };
     let mut body = format!(
-        "<div class=\"reader-top\"><a href=\"/kindle\">书架</a> <a href=\"{path}/toc\">目录</a> \
-         <a href=\"#font\">字号 {}</a></div><h1 class=\"chapter-title\">{}</h1>",
+        "<div{class}><div class=\"reader-top\"><a href=\"/kindle\">书架</a> <a href=\"{path}/toc\">目录</a> \
+         <a href=\"#font\">字号 {} · 翻页布局</a></div><h1 class=\"chapter-title\">{}</h1>",
         size.pixels(),
         escape_html(&chapter.title),
     );
@@ -253,59 +299,75 @@ async fn read(
         size.pixels(),
         escape_html(content_page.text),
     );
-    if content_page.total > 1 {
-        body.push_str("<p class=\"page-nav\">");
-        if let Some(at) = content_page.previous {
-            page_link(&mut body, &path, index, at, "上一页");
-        }
-        let _ = write!(
-            body,
-            "第 {} / {} 页 ",
-            content_page.number, content_page.total,
+    if has_navigation {
+        let fields = hidden_fields(&session.cookie, Some(revision(&book)));
+        render_page_navigation(
+            &mut body,
+            &path,
+            index,
+            &content_page,
+            layout,
+            chapters.len(),
+            &fields,
         );
-        if let Some(at) = content_page.next {
-            page_link(&mut body, &path, index, at, "下一页");
+
+        let skip_previous = previous_chapter.filter(|_| content_page.previous.is_some());
+        let skip_next = next_chapter.filter(|_| content_page.next.is_some());
+        if skip_previous.is_some() || skip_next.is_some() {
+            let _ = write!(body, "<form method=\"post\" action=\"{path}\">{fields}");
+            if let Some(previous) = skip_previous {
+                chapter_button(&mut body, previous, "上一章");
+            }
+            if let Some(next) = skip_next {
+                chapter_button(&mut body, next, "下一章");
+            }
+            body.push_str("</form>");
         }
-        body.push_str("</p>");
     }
-    let _ = write!(
-        body,
-        "<form method=\"post\" action=\"{path}\">{}",
-        hidden_fields(&session.cookie, Some(revision(&book))),
+    let _ = write!(body, "<a class=\"button\" href=\"{path}/toc\">目录</a>");
+    reading_settings(
+        &mut body,
+        &path,
+        &session,
+        size,
+        layout,
+        index,
+        content_page.start,
     );
-    if let Some(previous) = index.checked_sub(1) {
-        chapter_button(&mut body, previous, "上一章");
-    }
-    if next.is_some() {
-        chapter_button(&mut body, index + 1, "下一章");
-    }
-    let _ = write!(
-        body,
-        " <a class=\"button\" href=\"{path}/toc\">目录</a></form>"
-    );
-    font_controls(&mut body, &path, &session, size, index, content_page.start);
+    body.push_str("</div>");
     Ok(page(&chapter.title, &body).into_response())
 }
 
-async fn set_font(
+async fn set_reading_settings(
     State(state): State<AppState>,
     session: Session,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Form(form): Form<FontForm>,
+    Form(form): Form<ReadingSettingsForm>,
 ) -> Result<Response, KindleError> {
     verify_csrf(&session.cookie, &form.csrf)?;
     let book = shelf_book(&state, &session, &id).await?;
     let path = book_path(&book_id(&book));
     let mut response =
         Redirect::to(&chapter_page_url(&path, form.chapter, form.at)).into_response();
-    set_cookie(
-        &mut response,
-        &headers,
-        FONT_COOKIE,
-        form.size.value(),
-        Some(FONT_COOKIE_MAX_AGE),
-    );
+    if let Some(size) = form.size {
+        set_cookie(
+            &mut response,
+            &headers,
+            FONT_COOKIE,
+            size.value(),
+            Some(PREFERENCE_MAX_AGE),
+        );
+    }
+    if let Some(layout) = form.layout {
+        set_cookie(
+            &mut response,
+            &headers,
+            PAGE_LAYOUT_COOKIE,
+            layout.value(),
+            Some(PREFERENCE_MAX_AGE),
+        );
+    }
     Ok(response)
 }
 
@@ -493,7 +555,7 @@ fn set_cookie(
     }
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        .append(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
 }
 
 fn csrf_mac(cookie: &str) -> Hmac<Sha256> {
@@ -570,19 +632,57 @@ fn page_link(body: &mut String, path: &str, chapter: usize, at: usize, label: &s
     let _ = write!(body, "<a class=\"button\" href=\"{url}\">{label}</a> ");
 }
 
-fn font_controls(
+fn render_page_navigation(
+    body: &mut String,
+    path: &str,
+    index: usize,
+    page: &ChapterPage<'_>,
+    layout: PageLayout,
+    chapter_count: usize,
+    fields: &str,
+) {
+    let _ = write!(
+        body,
+        "<form method=\"post\" action=\"{path}\" class=\"page-nav page-nav-{}\" aria-label=\"翻页\">{fields}\
+         <div class=\"page-nav-inner\"><span class=\"page-edges\"><span class=\"page-prev\">",
+        layout.value(),
+    );
+    if let Some(at) = page.previous {
+        page_link(body, path, index, at, "上一页");
+    } else if let Some(previous) = index.checked_sub(1) {
+        chapter_button(body, previous, "上一章");
+    }
+    body.push_str("</span><span class=\"page-next\">");
+    if let Some(at) = page.next {
+        page_link(body, path, index, at, "下一页");
+    } else if index + 1 < chapter_count {
+        chapter_button(body, index + 1, "下一章");
+    }
+    body.push_str("</span></span>");
+    if page.total > 1 {
+        let _ = write!(
+            body,
+            "<span class=\"page-count\">第 {} / {} 页</span>",
+            page.number, page.total
+        );
+    }
+    body.push_str("</div></form>");
+}
+
+fn reading_settings(
     body: &mut String,
     path: &str,
     session: &Session,
     size: FontSize,
+    layout: PageLayout,
     chapter: usize,
     at: usize,
 ) {
     let _ = write!(
         body,
-        "<form id=\"font\" method=\"post\" action=\"{path}/font\" class=\"font-controls\">字号 {}\
+        "<form id=\"font\" method=\"post\" action=\"{path}/settings\" class=\"reading-settings\">{}\
          <input type=\"hidden\" name=\"chapter\" value=\"{chapter}\">\
-         <input type=\"hidden\" name=\"at\" value=\"{at}\">",
+         <input type=\"hidden\" name=\"at\" value=\"{at}\"><div>字号 ",
         hidden_fields(&session.cookie, None),
     );
     for choice in FontSize::CHOICES {
@@ -594,7 +694,16 @@ fn font_controls(
             choice.value(),
         );
     }
-    body.push_str("</form>");
+    body.push_str("</div><div>翻页布局 ");
+    for (choice, label) in PageLayout::CHOICES {
+        let disabled = if choice == layout { " disabled" } else { "" };
+        let _ = write!(
+            body,
+            "<button type=\"submit\" name=\"layout\" value=\"{}\"{disabled}>{label}</button> ",
+            choice.value()
+        );
+    }
+    body.push_str("</div></form>");
 }
 
 fn page(title: &str, body: &str) -> Html<String> {
@@ -618,9 +727,17 @@ h2 { font-size: 1.15em; margin: 0 0 .3em; }
 .reader-top a { display: inline-block; color: #000; padding: 6px 5px; }
 .chapter-title { font-size: 1.1em; margin: .3em 0 .4em; }
 .chapter { white-space: pre-wrap; font-family: serif; line-height: 1.45; margin: 0 0 .5em; }
-.font-controls { margin-top: .65em; }
-.font-controls button[disabled] { background: #000; color: #fff; opacity: 1; }
-.page-nav { margin: .5em 0; }
+.reading-settings { margin-top: .65em; }
+.reading-settings button[disabled] { background: #000; color: #fff; opacity: 1; }
+.paged-reader { padding-bottom: 4.5em; }
+.page-nav { position: fixed; z-index: 1; bottom: 0; left: 0; right: 0; margin: 0; background: #fff; border-top: 1px solid #000; }
+.page-nav-inner { max-width: 38em; margin: 0 auto; padding: 2px 12px; text-align: center; overflow: hidden; }
+.page-nav-split .page-prev, .page-nav-left .page-edges { float: left; }
+.page-nav-split .page-next, .page-nav-right .page-edges { float: right; }
+.page-nav-left .page-nav-inner { text-align: right; }
+.page-nav-right .page-nav-inner { text-align: left; }
+.page-nav .button, .page-nav button { margin-right: 3px; }
+.page-count { display: inline-block; padding: 13px 2px; font-size: .85em; }
 button, input, .button { font: inherit; color: #000; }
 button, .button { display: inline-block; max-width: 100%; padding: 9px 12px; margin: 3px 0; border: 1px solid #000; background: #fff; }
 .button { text-decoration: none; }
