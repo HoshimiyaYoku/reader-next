@@ -10,6 +10,9 @@ hero:
       text: 快速开始
       link: /guide/quickstart
     - theme: alt
+      text: Kindle 阅读
+      link: "#kindle"
+    - theme: alt
       text: 章节摘要栏
       link: /guide/chapter-summary
     - theme: alt
@@ -20,6 +23,9 @@ features:
   - icon: 📖
     title: 阅读主链路
     details: 书源搜索、目录解析、章节缓存、服务端书架、跨设备进度和本地 TXT 都走同一套后端。
+  - icon: 📄
+    title: Kindle 轻量阅读
+    details: 通过 /kindle 共用账号、书架和章节进度，支持三档字号和章内按钮翻页。
   - icon: ✦
     title: 章节摘要栏
     details: 阅读页侧边摘要支持自动生成、手动重生成、要点合并展示、隐藏状态持久化和详细程度控制。
@@ -34,6 +40,14 @@ features:
 ## 当前定位
 
 Reader Next 是一个独立维护的阅读服务端。它不追求做通用平台，优先把自用阅读体验做稳：书源阅读、本地 TXT、跨设备进度、AI 资料和章节摘要都围绕“长篇阅读不丢上下文”展开。
+
+## Kindle 轻量阅读 {#kindle}
+
+在 Kindle 实验性浏览器打开部署地址下的 `/kindle`。用现有 Reader Next 账号登录后，从书架继续阅读或进入目录。登录、目录和正文操作都可以在关闭 JavaScript 时使用。
+
+正文顶部提供小、中、大三档字号，选择保存在当前浏览器。长章节通过「上一页／下一页」阅读，页长按字号估算，可继续滚动。选章或跨章时同步章节进度，遇到其他设备更新可点「继续最新进度」。
+
+面向 Kindle Paperwhite 2（固件 5.12.2）。桌面浏览器已验证无 JavaScript 的阅读流程，真机显示及目标部署的 HTTPS 连接尚待确认。
 
 ## 最近主线
 

@@ -18,7 +18,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, fmt::Write, sync::OnceLock};
 
-const COOKIE_NAME: &str = "reader_kindle";
+mod pagination;
+use pagination::{chapter_page, FontSize};
+
+const SESSION_COOKIE: &str = "reader_kindle";
+const FONT_COOKIE: &str = "reader_kindle_font";
+const FONT_COOKIE_MAX_AGE: i64 = 365 * 24 * 60 * 60;
 const TOC_PAGE_SIZE: usize = 40;
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -28,6 +33,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/kindle/login", get(show_login).post(login))
         .route("/kindle/logout", post(logout))
         .route("/kindle/books/:id", get(read).post(turn_chapter))
+        .route("/kindle/books/:id/font", post(set_font))
         .route("/kindle/books/:id/toc", get(toc))
         .layer(DefaultBodyLimit::max(8 * 1024))
         .layer(middleware::map_response(private_response))
@@ -51,7 +57,7 @@ impl FromRequestParts<AppState> for Session {
 }
 
 async fn session(state: &AppState, headers: &HeaderMap) -> Result<Option<Session>, AppError> {
-    let Some(cookie) = read_cookie(headers) else {
+    let Some(cookie) = read_cookie(headers, SESSION_COOKIE) else {
         return Ok(None);
     };
     let Some(token) = cookie
@@ -93,6 +99,20 @@ struct ChapterForm {
 }
 
 #[derive(Deserialize)]
+struct ReadQuery {
+    chapter: Option<usize>,
+    at: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct FontForm {
+    csrf: String,
+    size: FontSize,
+    chapter: usize,
+    at: usize,
+}
+
+#[derive(Deserialize)]
 struct TocQuery {
     page: Option<usize>,
 }
@@ -106,7 +126,7 @@ async fn show_login(
     }
     let cookie = format!("l.{}", random_string(32));
     let mut response = login_form(&cookie, false);
-    set_cookie(&mut response, &headers, &cookie);
+    set_cookie(&mut response, &headers, SESSION_COOKIE, &cookie, None);
     Ok(response)
 }
 
@@ -115,7 +135,7 @@ async fn login(
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Result<Response, KindleError> {
-    let cookie = read_cookie(&headers)
+    let cookie = read_cookie(&headers, SESSION_COOKIE)
         .filter(|cookie| cookie.starts_with("l."))
         .ok_or(KindleError::Csrf)?;
     verify_csrf(cookie, &form.csrf)?;
@@ -135,7 +155,9 @@ async fn login(
     set_cookie(
         &mut response,
         &headers,
+        SESSION_COOKIE,
         &format!("s.{}", URL_SAFE_NO_PAD.encode(token)),
+        None,
     );
     Ok(response)
 }
@@ -149,7 +171,7 @@ async fn logout(
     verify_csrf(&session.cookie, &form.csrf)?;
     state.user_service.logout(&session.access_token).await?;
     let mut response = Redirect::to("/kindle/login").into_response();
-    set_cookie(&mut response, &headers, "");
+    set_cookie(&mut response, &headers, SESSION_COOKIE, "", Some(0));
     Ok(response)
 }
 
@@ -183,11 +205,17 @@ async fn bookshelf(
 async fn read(
     State(state): State<AppState>,
     session: Session,
+    headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Html<String>, KindleError> {
+    Query(query): Query<ReadQuery>,
+) -> Result<Response, KindleError> {
     let book = shelf_book(&state, &session, &id).await?;
     let chapters = chapters(&state, &session, &book).await?;
     let index = current_index(&book, &chapters);
+    let path = book_path(&id);
+    if query.chapter.is_some_and(|chapter| chapter != index) {
+        return Ok(conflict(&path));
+    }
     let chapter = &chapters[index];
     let next = chapters.get(index + 1);
     let content = load_chapter_content(
@@ -207,14 +235,39 @@ async fn read(
     )
     .await?;
 
-    let path = book_path(&id);
+    let size = FontSize::from_cookie(read_cookie(&headers, FONT_COOKIE));
+    let content_page = chapter_page(&content, query.at.unwrap_or(0), size);
     let mut body = format!(
         "<p><a class=\"button\" href=\"/kindle\">书架</a> <a class=\"button\" href=\"{path}/toc\">目录</a></p>\
-         <div>{}</div><h1>{}</h1><div class=\"chapter\">{}</div>\
-         <form method=\"post\" action=\"{path}\">{}",
+         <div>{}</div><h1>{}</h1>",
         escape_html(&book.name),
         escape_html(&chapter.title),
-        escape_html(&content),
+    );
+    font_controls(&mut body, &path, &session, size, index, content_page.start);
+    let _ = write!(
+        body,
+        "<div class=\"chapter chapter-{}\">{}</div>",
+        size.value(),
+        escape_html(content_page.text),
+    );
+    if content_page.total > 1 {
+        body.push_str("<p class=\"page-nav\">");
+        if let Some(at) = content_page.previous {
+            page_link(&mut body, &path, index, at, "上一页");
+        }
+        let _ = write!(
+            body,
+            "第 {} / {} 页 ",
+            content_page.number, content_page.total,
+        );
+        if let Some(at) = content_page.next {
+            page_link(&mut body, &path, index, at, "下一页");
+        }
+        body.push_str("</p>");
+    }
+    let _ = write!(
+        body,
+        "<form method=\"post\" action=\"{path}\">{}",
         hidden_fields(&session.cookie, Some(revision(&book))),
     );
     if let Some(previous) = index.checked_sub(1) {
@@ -227,7 +280,29 @@ async fn read(
         body,
         " <a class=\"button\" href=\"{path}/toc\">目录</a></form>"
     );
-    Ok(page(&chapter.title, &body))
+    Ok(page(&chapter.title, &body).into_response())
+}
+
+async fn set_font(
+    State(state): State<AppState>,
+    session: Session,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<FontForm>,
+) -> Result<Response, KindleError> {
+    verify_csrf(&session.cookie, &form.csrf)?;
+    let book = shelf_book(&state, &session, &id).await?;
+    let path = book_path(&book_id(&book));
+    let mut response =
+        Redirect::to(&chapter_page_url(&path, form.chapter, form.at)).into_response();
+    set_cookie(
+        &mut response,
+        &headers,
+        FONT_COOKIE,
+        form.size.value(),
+        Some(FONT_COOKIE_MAX_AGE),
+    );
+    Ok(response)
 }
 
 async fn toc(
@@ -372,14 +447,14 @@ fn revision(book: &Book) -> i64 {
     book.progress_revision.unwrap_or(0).max(0)
 }
 
-fn read_cookie(headers: &HeaderMap) -> Option<&str> {
+fn read_cookie<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
     let mut values = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|header| header.to_str().ok())
         .flat_map(|header| header.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter_map(|(name, value)| (name == COOKIE_NAME).then_some(value));
+        .filter_map(|(name, value)| (name == cookie_name).then_some(value));
     let value = values.next()?;
     if values.next().is_some() {
         return None;
@@ -387,19 +462,31 @@ fn read_cookie(headers: &HeaderMap) -> Option<&str> {
     Some(value)
 }
 
-fn set_cookie(response: &mut Response, request_headers: &HeaderMap, value: &str) {
+fn set_cookie(
+    response: &mut Response,
+    request_headers: &HeaderMap,
+    name: &str,
+    value: &str,
+    max_age: Option<i64>,
+) {
     // The backend serves HTTP directly. TLS-terminating proxies supply the external scheme.
     let secure = request_headers
         .get("x-forwarded-proto")
         .is_some_and(|proto| proto == "https");
-    let expiry = if value.is_empty() {
-        "; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
-    } else {
-        ""
-    };
     let secure = if secure { "; Secure" } else { "" };
-    let cookie =
-        format!("{COOKIE_NAME}={value}; Path=/kindle; HttpOnly; SameSite=Lax{secure}{expiry}");
+    let mut cookie = format!("{name}={value}; Path=/kindle; HttpOnly; SameSite=Lax{secure}");
+    match max_age {
+        Some(0) => cookie.push_str("; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+        Some(seconds) => {
+            let expires = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+            let _ = write!(
+                cookie,
+                "; Max-Age={seconds}; Expires={}",
+                expires.format("%a, %d %b %Y %H:%M:%S GMT"),
+            );
+        }
+        None => (),
+    }
     response
         .headers_mut()
         .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
@@ -468,6 +555,41 @@ fn chapter_button(body: &mut String, index: usize, label: &str) {
     );
 }
 
+fn chapter_page_url(path: &str, chapter: usize, at: usize) -> String {
+    format!("{path}?chapter={chapter}&at={at}")
+}
+
+fn page_link(body: &mut String, path: &str, chapter: usize, at: usize, label: &str) {
+    let url = escape_html(&chapter_page_url(path, chapter, at));
+    let _ = write!(body, "<a class=\"button\" href=\"{url}\">{label}</a> ");
+}
+
+fn font_controls(
+    body: &mut String,
+    path: &str,
+    session: &Session,
+    size: FontSize,
+    chapter: usize,
+    at: usize,
+) {
+    let _ = write!(
+        body,
+        "<form method=\"post\" action=\"{path}/font\" class=\"font-controls\">字号 {}\
+         <input type=\"hidden\" name=\"chapter\" value=\"{chapter}\">\
+         <input type=\"hidden\" name=\"at\" value=\"{at}\">",
+        hidden_fields(&session.cookie, None),
+    );
+    for (choice, label) in FontSize::CHOICES {
+        let disabled = if choice == size { " disabled" } else { "" };
+        let _ = write!(
+            body,
+            "<button type=\"submit\" name=\"size\" value=\"{}\" aria-label=\"字号{label}\"{disabled}>{label}</button> ",
+            choice.value(),
+        );
+    }
+    body.push_str("</form>");
+}
+
 fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
@@ -486,6 +608,10 @@ h1 { font-size: 1.4em; }
 h2 { font-size: 1.15em; margin: 0 0 .3em; }
 .entry { border-top: 1px solid #000; margin-top: .8em; padding-top: .8em; }
 .chapter { white-space: pre-wrap; font-family: serif; margin: 1em 0; }
+.chapter-small { font-size: 16px; }
+.chapter-large { font-size: 22px; }
+.font-controls button[disabled] { background: #000; color: #fff; opacity: 1; }
+.page-nav { margin: .5em 0; }
 button, input, .button { font: inherit; color: #000; }
 button, .button { display: inline-block; max-width: 100%; padding: 9px 12px; margin: 3px 0; border: 1px solid #000; background: #fff; }
 .button { text-decoration: none; }

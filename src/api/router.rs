@@ -500,14 +500,13 @@ mod tests {
             .await
             .unwrap();
         let api_token = account["accessToken"].as_str().unwrap();
+        let text = format!(
+            "第一章 开始\n一行。\n第二章 后来\n保留换行\n<b>字面文本</b>\n{}第三章 最后\n结尾。",
+            "章内分页内容。\n".repeat(30),
+        );
         let book = state
             .local_txt_book_service
-            .import_txt_book(
-                user,
-                "测试书籍.txt",
-                "第一章 开始\n一行。\n第二章 后来\n保留换行\n<b>字面文本</b>\n第三章 最后\n结尾。"
-                    .as_bytes(),
-            )
+            .import_txt_book(user, "测试书籍.txt", text.as_bytes())
             .await
             .unwrap();
         state
@@ -634,6 +633,62 @@ mod tests {
             .unwrap();
         assert!(html.contains("保留换行\n&lt;b&gt;字面文本&lt;/b&gt;"));
         let csrf = kindle_test_field(&html, "csrf");
+        assert!(html.contains("class=\"chapter chapter-medium\""));
+        let (_, after_at) = html.split_once("&amp;at=").unwrap();
+        let (at, _) = after_at.split_once('"').unwrap();
+        let second_page = format!("{reader}?chapter=1&at={at}");
+        let html = client
+            .get(&second_page)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("上一页"));
+        assert!(html.contains("第 2 /"));
+        assert!(!html.contains("保留换行"));
+        assert_eq!(kindle_test_field(&html, "revision"), "1");
+
+        let font = |csrf: &str| {
+            client
+                .post(format!("{reader}/font"))
+                .header("cookie", &cookie)
+                .form(&[
+                    ("csrf", csrf),
+                    ("size", "large"),
+                    ("chapter", "1"),
+                    ("at", at),
+                ])
+        };
+        let response = font(&login_csrf).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get("set-cookie").is_none());
+        let response = font(&csrf).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            format!("{base}{}", response.headers()["location"].to_str().unwrap()),
+            second_page
+        );
+        let font_cookie = kindle_test_cookie(&response);
+        assert_eq!(font_cookie, "reader_kindle_font=large");
+        assert!(response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=31536000"));
+        let html = client
+            .get(&second_page)
+            .header("cookie", format!("{cookie}; {font_cookie}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("class=\"chapter chapter-large\""));
+        assert_eq!(kindle_test_field(&html, "revision"), "1");
+
         let response = turn(&login_csrf, "1", "2").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let response = turn(&csrf, "1", "-1").send().await.unwrap();
@@ -657,6 +712,14 @@ mod tests {
         let response: serde_json::Value =
             save(2, 0, 2100).send().await.unwrap().json().await.unwrap();
         assert_eq!(response["data"]["accepted"], true);
+        let response = client
+            .get(second_page)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.text().await.unwrap().contains("继续最新进度"));
         let response = turn(&csrf, "1", "2").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert!(response.text().await.unwrap().contains("继续最新进度"));

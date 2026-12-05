@@ -1,6 +1,6 @@
 [package]
 name = "reader-next"
-version = "1.0.21"
+version = "1.0.27"
 edition = "2021"
 
 [dependencies]
@@ -35,6 +35,8 @@ tower-http = { version = "0.5", features = ["trace", "cors", "request-id", "fs"]
 http = "1"
 http-body-util = "0.1"
 urlencoding = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 futures = "0.3"
 rand = "0.8"
 once_cell = "1"

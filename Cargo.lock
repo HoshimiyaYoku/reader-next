@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "reader-next"
-version = "1.0.21"
+version = "1.0.27"
 dependencies = [
  "aes",
  "anyhow",
@@ -2376,6 +2376,8 @@ dependencies = [
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
+ "unicode-width",
  "url",
  "urlencoding",
  "uuid",
