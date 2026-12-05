@@ -6,6 +6,7 @@ mod book_group;
 mod book_source;
 mod bookmark;
 mod chapter_summary;
+pub(crate) mod kindle;
 mod reader_background;
 mod replace_rule;
 mod rss;

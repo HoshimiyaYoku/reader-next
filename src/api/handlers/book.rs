@@ -999,6 +999,17 @@ pub async fn get_chapter_list(
         }
     }
 
+    let result = load_chapters(&state, &user_ns, req).await?;
+    Ok(Json(ApiResponse::ok(
+        serde_json::to_value(result).unwrap_or_default(),
+    )))
+}
+
+pub(super) async fn load_chapters(
+    state: &AppState,
+    user_ns: &str,
+    req: ChapterListRequest,
+) -> Result<Vec<BookChapter>, AppError> {
     let do_refresh = req.refresh.unwrap_or(0) > 0;
 
     if req
@@ -1015,11 +1026,9 @@ pub async fn get_chapter_list(
             .ok_or_else(|| AppError::BadRequest("tocUrl or bookUrl required".to_string()))?;
         let chapters = state
             .local_txt_book_service
-            .get_chapter_list(&user_ns, &repair_encoded_url(book_url))
+            .get_chapter_list(user_ns, &repair_encoded_url(book_url))
             .await?;
-        return Ok(Json(ApiResponse::ok(
-            serde_json::to_value(chapters).unwrap_or_default(),
-        )));
+        return Ok(chapters);
     }
     if req
         .book_source_url
@@ -1035,11 +1044,9 @@ pub async fn get_chapter_list(
             .ok_or_else(|| AppError::BadRequest("tocUrl or bookUrl required".to_string()))?;
         let chapters = state
             .local_epub_book_service
-            .get_chapter_list(&user_ns, &repair_encoded_url(book_url))
+            .get_chapter_list(user_ns, &repair_encoded_url(book_url))
             .await?;
-        return Ok(Json(ApiResponse::ok(
-            serde_json::to_value(chapters).unwrap_or_default(),
-        )));
+        return Ok(chapters);
     }
     if req
         .book_source_url
@@ -1055,11 +1062,9 @@ pub async fn get_chapter_list(
             .ok_or_else(|| AppError::BadRequest("tocUrl or bookUrl required".to_string()))?;
         let chapters = state
             .local_pdf_book_service
-            .get_chapter_list(&user_ns, &repair_encoded_url(book_url))
+            .get_chapter_list(user_ns, &repair_encoded_url(book_url))
             .await?;
-        return Ok(Json(ApiResponse::ok(
-            serde_json::to_value(chapters).unwrap_or_default(),
-        )));
+        return Ok(chapters);
     }
     if req
         .book_source_url
@@ -1075,16 +1080,14 @@ pub async fn get_chapter_list(
             .ok_or_else(|| AppError::BadRequest("tocUrl or bookUrl required".to_string()))?;
         let chapters = state
             .local_mobi_book_service
-            .get_chapter_list(&user_ns, &repair_encoded_url(book_url))
+            .get_chapter_list(user_ns, &repair_encoded_url(book_url))
             .await?;
-        return Ok(Json(ApiResponse::ok(
-            serde_json::to_value(chapters).unwrap_or_default(),
-        )));
+        return Ok(chapters);
     }
 
     let source = resolve_book_source(
-        &state,
-        &user_ns,
+        state,
+        user_ns,
         req.book_source_url.clone(),
         req.book_source.clone(),
         req.book_url.as_deref().or(req.toc_url.as_deref()),
@@ -1102,7 +1105,7 @@ pub async fn get_chapter_list(
     if context_book.name.trim().is_empty() && !context_book.book_url.trim().is_empty() {
         if let Ok(Some(shelf_book)) = state
             .book_service
-            .get_shelf_book(&user_ns, &context_book.book_url)
+            .get_shelf_book(user_ns, &context_book.book_url)
             .await
         {
             context_book = shelf_book;
@@ -1116,7 +1119,7 @@ pub async fn get_chapter_list(
     } else if !context_book.book_url.trim().is_empty() {
         let book = state
             .book_service
-            .get_book_info_with_book(&user_ns, &source, &context_book)
+            .get_book_info_with_book(user_ns, &source, &context_book)
             .await?;
         let toc_url = repair_encoded_url(book.toc_url.as_deref().unwrap_or(&context_book.book_url));
         context_book = book;
@@ -1132,32 +1135,28 @@ pub async fn get_chapter_list(
     if do_refresh {
         let _ = state
             .book_service
-            .delete_chapter_list_cache(&user_ns, &toc_url)
+            .delete_chapter_list_cache(user_ns, &toc_url)
             .await;
     }
 
     if !do_refresh {
         if let Ok(Some(cached)) = state
             .book_service
-            .load_chapter_list_cache(&user_ns, &toc_url)
+            .load_chapter_list_cache(user_ns, &toc_url)
             .await
         {
             if !cached.is_empty() {
-                return Ok(Json(ApiResponse::ok(
-                    serde_json::to_value(cached).unwrap_or_default(),
-                )));
+                return Ok(cached);
             }
         }
     }
 
     let chapters = state
         .book_service
-        .get_chapter_list_with_cache_for_book(&user_ns, &source, &context_book, do_refresh)
+        .get_chapter_list_with_cache_for_book(user_ns, &source, &context_book, do_refresh)
         .await?;
 
-    Ok(Json(ApiResponse::ok(
-        serde_json::to_value(chapters).unwrap_or_default(),
-    )))
+    Ok(chapters)
 }
 
 pub async fn get_book_content(
@@ -1217,6 +1216,15 @@ pub async fn get_book_content(
         }
     }
 
+    let result = load_chapter_content(&state, &user_ns, req).await?;
+    Ok(Json(ApiResponse::ok(Value::String(result))))
+}
+
+pub(super) async fn load_chapter_content(
+    state: &AppState,
+    user_ns: &str,
+    req: BookContentRequest,
+) -> Result<String, AppError> {
     let do_refresh = req.refresh.unwrap_or(0) > 0;
 
     if req
@@ -1241,9 +1249,9 @@ pub async fn get_book_content(
         };
         let content = state
             .local_txt_book_service
-            .get_content(&user_ns, &chapter_url)
+            .get_content(user_ns, &chapter_url)
             .await?;
-        return Ok(Json(ApiResponse::ok(serde_json::Value::String(content))));
+        return Ok(content);
     }
     if req
         .book_source_url
@@ -1267,9 +1275,9 @@ pub async fn get_book_content(
         };
         let content = state
             .local_epub_book_service
-            .get_content(&user_ns, &chapter_url)
+            .get_content(user_ns, &chapter_url)
             .await?;
-        return Ok(Json(ApiResponse::ok(serde_json::Value::String(content))));
+        return Ok(content);
     }
     if req
         .book_source_url
@@ -1293,9 +1301,9 @@ pub async fn get_book_content(
         };
         let content = state
             .local_pdf_book_service
-            .get_content(&user_ns, &chapter_url)
+            .get_content(user_ns, &chapter_url)
             .await?;
-        return Ok(Json(ApiResponse::ok(serde_json::Value::String(content))));
+        return Ok(content);
     }
     if req
         .book_source_url
@@ -1319,9 +1327,9 @@ pub async fn get_book_content(
         };
         let content = state
             .local_mobi_book_service
-            .get_content(&user_ns, &chapter_url)
+            .get_content(user_ns, &chapter_url)
             .await?;
-        return Ok(Json(ApiResponse::ok(serde_json::Value::String(content))));
+        return Ok(content);
     }
 
     // Determine book_url and chapter_url
@@ -1330,8 +1338,8 @@ pub async fn get_book_content(
         if req.index.is_some() && !url.contains("/read/") && !url.contains("/chapter/") {
             // url is bookUrl, need to get chapter from index
             let source = resolve_book_source(
-                &state,
-                &user_ns,
+                state,
+                user_ns,
                 req.book_source_url.clone(),
                 req.book_source.clone(),
                 Some(url),
@@ -1344,7 +1352,7 @@ pub async fn get_book_content(
             }
             let book_info = state
                 .book_service
-                .get_book_info_with_book(&user_ns, &source, &context_book)
+                .get_book_info_with_book(user_ns, &source, &context_book)
                 .await?;
             let toc_url = book_info.toc_url.as_deref().unwrap_or(url);
 
@@ -1352,13 +1360,13 @@ pub async fn get_book_content(
             if do_refresh {
                 let _ = state
                     .book_service
-                    .delete_chapter_list_cache(&user_ns, toc_url)
+                    .delete_chapter_list_cache(user_ns, toc_url)
                     .await;
             }
 
             let mut chapters = state
                 .book_service
-                .get_chapter_list_with_cache_for_book(&user_ns, &source, &book_info, do_refresh)
+                .get_chapter_list_with_cache_for_book(user_ns, &source, &book_info, do_refresh)
                 .await?;
             let idx = req.index.unwrap() as usize;
 
@@ -1373,7 +1381,7 @@ pub async fn get_book_content(
                 );
                 chapters = state
                     .book_service
-                    .get_chapter_list_with_cache_for_book(&user_ns, &source, &book_info, true)
+                    .get_chapter_list_with_cache_for_book(user_ns, &source, &book_info, true)
                     .await?;
 
                 if idx >= chapters.len() {
@@ -1395,7 +1403,7 @@ pub async fn get_book_content(
                 book_url
             } else if let Ok(Some(shelf_book)) = state
                 .book_service
-                .get_shelf_book_by_chapter(&user_ns, url)
+                .get_shelf_book_by_chapter(user_ns, url)
                 .await
             {
                 shelf_book.book_url
@@ -1409,8 +1417,8 @@ pub async fn get_book_content(
     };
 
     let source = resolve_book_source(
-        &state,
-        &user_ns,
+        state,
+        user_ns,
         req.book_source_url.clone(),
         req.book_source.clone(),
         Some(&chapter_url),
@@ -1427,7 +1435,7 @@ pub async fn get_book_content(
     if context_book.name.trim().is_empty() {
         if let Ok(Some(shelf_book)) = state
             .book_service
-            .get_shelf_book(&user_ns, &context_book.book_url)
+            .get_shelf_book(user_ns, &context_book.book_url)
             .await
         {
             context_book = shelf_book;
@@ -1443,21 +1451,21 @@ pub async fn get_book_content(
     if do_refresh {
         let _ = state
             .book_service
-            .delete_book_cache(&user_ns, &book_url)
+            .delete_book_cache(user_ns, &book_url)
             .await;
     }
 
     let content = state
         .book_service
         .get_content_for_chapter(
-            &user_ns,
+            user_ns,
             &source,
             &context_book,
             &context_chapter,
             req.next_chapter_url.as_deref(),
         )
         .await?;
-    Ok(Json(ApiResponse::ok(serde_json::Value::String(content))))
+    Ok(content)
 }
 
 pub async fn delete_book_cache(

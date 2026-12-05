@@ -39,6 +39,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
+  if (url.pathname === '/kindle' || url.pathname.startsWith('/kindle/')) return
 
   if (request.mode === 'navigate') {
     event.respondWith(

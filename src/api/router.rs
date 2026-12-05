@@ -373,11 +373,12 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(api)
         .merge(static_web)
+        .layer(CorsLayer::very_permissive())
+        .merge(handlers::kindle::routes().with_state(state))
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid::default()))
-        .layer(CorsLayer::very_permissive())
 }
 
 #[cfg(test)]
@@ -486,6 +487,232 @@ mod tests {
             update_service,
         };
         (state, dir)
+    }
+
+    #[tokio::test]
+    async fn kindle_progress_and_session_are_shared_safely_with_the_api() {
+        let (state, dir) = create_test_state().await;
+        let user = "kindletest";
+        let password = "kindle-test-password";
+        let account = state
+            .user_service
+            .login(user, password, false, None)
+            .await
+            .unwrap();
+        let api_token = account["accessToken"].as_str().unwrap();
+        let book = state
+            .local_txt_book_service
+            .import_txt_book(
+                user,
+                "测试书籍.txt",
+                "第一章 开始\n一行。\n第二章 后来\n保留换行\n<b>字面文本</b>\n第三章 最后\n结尾。"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        state
+            .book_service
+            .save_book(user, book.clone())
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let shelf = format!("{base}/kindle");
+        let login = format!("{shelf}/login");
+        let response = client.get(&shelf).send().await.unwrap();
+        assert_eq!(response.headers()["location"], "/kindle/login");
+        let response = client
+            .get(&login)
+            .header("origin", "https://other.example")
+            .send()
+            .await
+            .unwrap();
+        assert!(response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let guest_cookie = kindle_test_cookie(&response);
+        let login_html = response.text().await.unwrap();
+        let login_csrf = kindle_test_field(&login_html, "csrf");
+        let response = client
+            .post(&login)
+            .header("cookie", &guest_cookie)
+            .form(&[
+                ("username", user),
+                ("password", password),
+                ("csrf", "invalid"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = client
+            .post(&login)
+            .header("cookie", &guest_cookie)
+            .form(&[
+                ("username", user),
+                ("password", password),
+                ("csrf", &login_csrf),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let cookie = kindle_test_cookie(&response);
+        assert_ne!(cookie, guest_cookie);
+        let response = client
+            .get(&shelf)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        let html = response.text().await.unwrap();
+        assert!(html.contains("测试书籍"));
+        assert!(!html.contains(&book.book_url));
+        assert!(!html.contains(&cookie));
+        let path = html
+            .split_once("href=\"/kindle/books/")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let reader = format!("{shelf}/books/{path}");
+        let logout_csrf = kindle_test_field(&html, "csrf");
+
+        let save = |revision, index, position| {
+            client.post(format!("{base}/reader3/saveBookProgress")).bearer_auth(api_token)
+                .json(&serde_json::json!({"bookUrl": book.book_url, "index": index, "revision": revision, "position": position}))
+        };
+        let latest = || {
+            client
+                .get(format!("{base}/reader3/getShelfBook"))
+                .bearer_auth(api_token)
+                .query(&[("url", &book.book_url)])
+        };
+        let turn = |csrf: &str, revision: &str, index: &str| {
+            client.post(&reader).header("cookie", &cookie).form(&[
+                ("csrf", csrf),
+                ("revision", revision),
+                ("index", index),
+            ])
+        };
+        let response: serde_json::Value =
+            save(0, 1, 5300).send().await.unwrap().json().await.unwrap();
+        assert_eq!(response["data"]["accepted"], true);
+        // Repeated reads and TOC requests, including prefetch, keep chapter, position and revision.
+        for url in [&reader, &reader, &format!("{reader}/toc")] {
+            let response = client
+                .get(url)
+                .header("cookie", &cookie)
+                .header("purpose", "prefetch")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = response.text().await.unwrap();
+            assert!(html.contains("第二章 后来"));
+            assert_eq!(kindle_test_field(&html, "revision"), "1");
+        }
+        let html = client
+            .get(&reader)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("保留换行\n&lt;b&gt;字面文本&lt;/b&gt;"));
+        let csrf = kindle_test_field(&html, "csrf");
+        let response = turn(&login_csrf, "1", "2").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = turn(&csrf, "1", "-1").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let snapshot: serde_json::Value = latest().send().await.unwrap().json().await.unwrap();
+        assert_eq!(snapshot["data"]["durChapterIndex"], 1);
+        assert_eq!(snapshot["data"]["durChapterPos"], 5300);
+        assert_eq!(snapshot["data"]["progressRevision"], 1);
+
+        let response = turn(&csrf, "1", "2").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"],
+            format!("/kindle/books/{path}").as_str()
+        );
+        let snapshot: serde_json::Value = latest().send().await.unwrap().json().await.unwrap();
+        assert_eq!(snapshot["data"]["durChapterIndex"], 2);
+        assert_eq!(snapshot["data"]["durChapterPos"], 0);
+        assert_eq!(snapshot["data"]["progressRevision"], 2);
+
+        let response: serde_json::Value =
+            save(2, 0, 2100).send().await.unwrap().json().await.unwrap();
+        assert_eq!(response["data"]["accepted"], true);
+        let response = turn(&csrf, "1", "2").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.text().await.unwrap().contains("继续最新进度"));
+        let snapshot: serde_json::Value = latest().send().await.unwrap().json().await.unwrap();
+        assert_eq!(snapshot["data"]["durChapterIndex"], 0);
+        assert_eq!(snapshot["data"]["durChapterPos"], 2100);
+        assert_eq!(snapshot["data"]["progressRevision"], 3);
+
+        let logout = format!("{shelf}/logout");
+        let response = client
+            .post(&logout)
+            .header("cookie", &cookie)
+            .form(&[("csrf", login_csrf)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = client
+            .post(logout)
+            .header("cookie", &cookie)
+            .form(&[("csrf", logout_csrf)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0"));
+        let response = client
+            .get(&reader)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["location"], "/kindle/login");
+        assert_eq!(latest().send().await.unwrap().status(), StatusCode::OK);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn kindle_test_cookie(response: &reqwest::Response) -> String {
+        let header = response.headers()["set-cookie"].to_str().unwrap();
+        assert!(header.contains("Path=/kindle; HttpOnly; SameSite=Lax"));
+        header.split(';').next().unwrap().to_owned()
+    }
+
+    fn kindle_test_field(html: &str, name: &str) -> String {
+        html.split_once(&format!("name=\"{name}\" value=\""))
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
     }
 
     #[tokio::test]

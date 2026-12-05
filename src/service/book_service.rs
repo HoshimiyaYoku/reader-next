@@ -938,11 +938,17 @@ impl BookService {
         user_ns: &str,
         book_url: &str,
     ) -> Result<Option<Book>, AppError> {
+        self.find_shelf_book(user_ns, |book| book.book_url == book_url)
+            .await
+    }
+
+    pub(crate) async fn find_shelf_book(
+        &self,
+        user_ns: &str,
+        matches: impl Fn(&Book) -> bool,
+    ) -> Result<Option<Book>, AppError> {
         let list = self.read_bookshelf(user_ns).await?;
-        Ok(list
-            .into_iter()
-            .filter(|b| b.book_url == book_url)
-            .max_by_key(progress_rank))
+        Ok(list.into_iter().filter(matches).max_by_key(progress_rank))
     }
 
     /// Conditionally update reading progress and advance its server revision.
