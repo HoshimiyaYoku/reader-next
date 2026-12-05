@@ -238,16 +238,16 @@ async fn read(
     let size = FontSize::from_cookie(read_cookie(&headers, FONT_COOKIE));
     let content_page = chapter_page(&content, query.at.unwrap_or(0), size);
     let mut body = format!(
-        "<p><a class=\"button\" href=\"/kindle\">书架</a> <a class=\"button\" href=\"{path}/toc\">目录</a></p>\
-         <div>{}</div><h1>{}</h1>",
-        escape_html(&book.name),
+        "<div class=\"reader-top\"><a href=\"/kindle\">书架</a> <a href=\"{path}/toc\">目录</a> \
+         <a href=\"#font\">字号 {}</a></div><h1 class=\"chapter-title\">{}</h1>",
+        size.pixels(),
         escape_html(&chapter.title),
     );
-    font_controls(&mut body, &path, &session, size, index, content_page.start);
     let _ = write!(
         body,
-        "<div class=\"chapter chapter-{}\">{}</div>",
+        "<div class=\"chapter chapter-{}\" style=\"font-size:{}px\">{}</div>",
         size.value(),
+        size.pixels(),
         escape_html(content_page.text),
     );
     if content_page.total > 1 {
@@ -280,6 +280,7 @@ async fn read(
         body,
         " <a class=\"button\" href=\"{path}/toc\">目录</a></form>"
     );
+    font_controls(&mut body, &path, &session, size, index, content_page.start);
     Ok(page(&chapter.title, &body).into_response())
 }
 
@@ -574,16 +575,17 @@ fn font_controls(
 ) {
     let _ = write!(
         body,
-        "<form method=\"post\" action=\"{path}/font\" class=\"font-controls\">字号 {}\
+        "<form id=\"font\" method=\"post\" action=\"{path}/font\" class=\"font-controls\">字号 {}\
          <input type=\"hidden\" name=\"chapter\" value=\"{chapter}\">\
          <input type=\"hidden\" name=\"at\" value=\"{at}\">",
         hidden_fields(&session.cookie, None),
     );
-    for (choice, label) in FontSize::CHOICES {
+    for choice in FontSize::CHOICES {
+        let pixels = choice.pixels();
         let disabled = if choice == size { " disabled" } else { "" };
         let _ = write!(
             body,
-            "<button type=\"submit\" name=\"size\" value=\"{}\" aria-label=\"字号{label}\"{disabled}>{label}</button> ",
+            "<button type=\"submit\" name=\"size\" value=\"{}\" aria-label=\"字号 {pixels}\"{disabled}>{pixels}</button> ",
             choice.value(),
         );
     }
@@ -607,9 +609,11 @@ h1, h2 { line-height: 1.3; }
 h1 { font-size: 1.4em; }
 h2 { font-size: 1.15em; margin: 0 0 .3em; }
 .entry { border-top: 1px solid #000; margin-top: .8em; padding-top: .8em; }
-.chapter { white-space: pre-wrap; font-family: serif; margin: 1em 0; }
-.chapter-small { font-size: 16px; }
-.chapter-large { font-size: 22px; }
+.reader-top { font-size: 16px; line-height: 1.3; }
+.reader-top a { display: inline-block; color: #000; padding: 6px 5px; }
+.chapter-title { font-size: 1.1em; margin: .3em 0 .4em; }
+.chapter { white-space: pre-wrap; font-family: serif; line-height: 1.45; margin: 0 0 .5em; }
+.font-controls { margin-top: .65em; }
 .font-controls button[disabled] { background: #000; color: #fff; opacity: 1; }
 .page-nav { margin: .5em 0; }
 button, input, .button { font: inherit; color: #000; }

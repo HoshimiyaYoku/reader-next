@@ -9,19 +9,24 @@ pub(super) enum FontSize {
     #[default]
     Medium,
     Large,
+    #[serde(rename = "extra-large")]
+    ExtraLarge,
+    #[serde(rename = "largest")]
+    Largest,
 }
 
 impl FontSize {
-    pub(super) const CHOICES: [(Self, &'static str); 3] = [
-        (Self::Small, "小"),
-        (Self::Medium, "中"),
-        (Self::Large, "大"),
+    pub(super) const CHOICES: [Self; 5] = [
+        Self::Small,
+        Self::Medium,
+        Self::Large,
+        Self::ExtraLarge,
+        Self::Largest,
     ];
 
     pub(super) fn from_cookie(cookie: Option<&str>) -> Self {
         Self::CHOICES
             .into_iter()
-            .map(|(size, _)| size)
             .find(|size| Some(size.value()) == cookie)
             .unwrap_or_default()
     }
@@ -31,6 +36,18 @@ impl FontSize {
             Self::Small => "small",
             Self::Medium => "medium",
             Self::Large => "large",
+            Self::ExtraLarge => "extra-large",
+            Self::Largest => "largest",
+        }
+    }
+
+    pub(super) fn pixels(self) -> usize {
+        match self {
+            Self::Small => 18,
+            Self::Medium => 22,
+            Self::Large => 26,
+            Self::ExtraLarge => 30,
+            Self::Largest => 34,
         }
     }
 
@@ -38,9 +55,11 @@ impl FontSize {
     // Browsers still wrap each page normally for their actual viewport and font.
     fn page_dimensions(self) -> (usize, usize) {
         match self {
-            Self::Small => (50, 13),
-            Self::Medium => (44, 12),
-            Self::Large => (36, 10),
+            Self::Small => (56, 27),
+            Self::Medium => (46, 24),
+            Self::Large => (40, 19),
+            Self::ExtraLarge => (34, 18),
+            Self::Largest => (30, 17),
         }
     }
 }
@@ -149,5 +168,14 @@ mod tests {
         assert_eq!((empty.number, empty.total), (1, 1));
         assert_eq!(empty.previous, None);
         assert_eq!(empty.next, None);
+    }
+
+    #[test]
+    fn larger_type_plus_longer_pages() {
+        let text = "字".repeat(1000);
+        let biggest = chapter_page(&text, 0, FontSize::Largest);
+        assert_eq!(FontSize::from_cookie(Some("largest")).pixels(), 34);
+        assert_eq!(FontSize::from_cookie(Some("extra-large")).pixels(), 30);
+        assert!(biggest.text.chars().count() > 180);
     }
 }

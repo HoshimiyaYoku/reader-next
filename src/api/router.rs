@@ -657,7 +657,7 @@ mod tests {
                 .header("cookie", &cookie)
                 .form(&[
                     ("csrf", csrf),
-                    ("size", "large"),
+                    ("size", "largest"),
                     ("chapter", "1"),
                     ("at", at),
                 ])
@@ -672,7 +672,7 @@ mod tests {
             second_page
         );
         let font_cookie = kindle_test_cookie(&response);
-        assert_eq!(font_cookie, "reader_kindle_font=large");
+        assert_eq!(font_cookie, "reader_kindle_font=largest");
         assert!(response.headers()["set-cookie"]
             .to_str()
             .unwrap()
@@ -686,7 +686,7 @@ mod tests {
             .text()
             .await
             .unwrap();
-        assert!(html.contains("class=\"chapter chapter-large\""));
+        assert!(html.contains("class=\"chapter chapter-largest\" style=\"font-size:34px\""));
         assert_eq!(kindle_test_field(&html, "revision"), "1");
 
         let response = turn(&login_csrf, "1", "2").send().await.unwrap();
