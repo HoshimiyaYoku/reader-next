@@ -22,6 +22,7 @@ mod pagination;
 use pagination::{chapter_page, FontSize};
 
 const SESSION_COOKIE: &str = "reader_kindle";
+const REMEMBER_LOGIN_MAX_AGE: i64 = 30 * 24 * 60 * 60;
 const FONT_COOKIE: &str = "reader_kindle_font";
 const FONT_COOKIE_MAX_AGE: i64 = 365 * 24 * 60 * 60;
 const TOC_PAGE_SIZE: usize = 40;
@@ -84,6 +85,7 @@ struct LoginForm {
     username: String,
     password: String,
     csrf: String,
+    remember: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +127,7 @@ async fn show_login(
         return Ok(Redirect::to("/kindle").into_response());
     }
     let cookie = format!("l.{}", random_string(32));
-    let mut response = login_form(&cookie, false);
+    let mut response = login_form(&cookie, false, false);
     set_cookie(&mut response, &headers, SESSION_COOKIE, &cookie, None);
     Ok(response)
 }
@@ -139,13 +141,14 @@ async fn login(
         .filter(|cookie| cookie.starts_with("l."))
         .ok_or(KindleError::Csrf)?;
     verify_csrf(cookie, &form.csrf)?;
+    let remember = form.remember.as_deref() == Some("1");
     let data = match state
         .user_service
         .login(&form.username, &form.password, true, None)
         .await
     {
         Ok(data) => data,
-        Err(AppError::BadRequest(_)) => return Ok(login_form(cookie, true)),
+        Err(AppError::BadRequest(_)) => return Ok(login_form(cookie, true, remember)),
         Err(err) => return Err(err.into()),
     };
     let token = data["accessToken"]
@@ -157,7 +160,7 @@ async fn login(
         &headers,
         SESSION_COOKIE,
         &format!("s.{}", URL_SAFE_NO_PAD.encode(token)),
-        None,
+        remember.then_some(REMEMBER_LOGIN_MAX_AGE),
     );
     Ok(response)
 }
@@ -521,7 +524,7 @@ fn hidden_fields(cookie: &str, revision: Option<i64>) -> String {
     fields
 }
 
-fn login_form(cookie: &str, invalid: bool) -> Response {
+fn login_form(cookie: &str, invalid: bool, remember: bool) -> Response {
     let (status, notice) = if invalid {
         (
             StatusCode::UNAUTHORIZED,
@@ -530,10 +533,12 @@ fn login_form(cookie: &str, invalid: bool) -> Response {
     } else {
         (StatusCode::OK, "")
     };
+    let checked = if remember { " checked" } else { "" };
     let body = format!(
         "<h1>登录</h1>{notice}<form method=\"post\" action=\"/kindle/login\">{}\
          <p><label for=\"username\">用户名</label><br><input id=\"username\" name=\"username\" autocomplete=\"username\" required></p>\
          <p><label for=\"password\">密码</label><br><input id=\"password\" type=\"password\" name=\"password\" autocomplete=\"current-password\" required></p>\
+         <p><label><input type=\"checkbox\" name=\"remember\" value=\"1\"{checked}> 记住登录</label></p>\
          <button type=\"submit\">登录</button></form>",
         hidden_fields(cookie, None),
     );
@@ -620,6 +625,7 @@ button, input, .button { font: inherit; color: #000; }
 button, .button { display: inline-block; max-width: 100%; padding: 9px 12px; margin: 3px 0; border: 1px solid #000; background: #fff; }
 .button { text-decoration: none; }
 input { width: 100%; max-width: 18em; padding: 6px; border: 1px solid #000; }
+input[type=checkbox] { width: auto; }
 button, input, .button { box-sizing: border-box; }
 .toc button { display: block; width: 100%; text-align: left; }
 ";

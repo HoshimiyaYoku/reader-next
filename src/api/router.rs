@@ -539,8 +539,13 @@ mod tests {
             .get("access-control-allow-origin")
             .is_none());
         assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(!response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age"));
         let guest_cookie = kindle_test_cookie(&response);
         let login_html = response.text().await.unwrap();
+        assert!(login_html.contains("记住登录"));
         let login_csrf = kindle_test_field(&login_html, "csrf");
         let response = client
             .post(&login)
@@ -566,6 +571,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(!response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age"));
+        let response = client
+            .post(&login)
+            .header("cookie", &guest_cookie)
+            .form(&[
+                ("username", user),
+                ("password", password),
+                ("csrf", &login_csrf),
+                ("remember", "1"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let remember_header = response.headers()["set-cookie"].to_str().unwrap();
+        assert!(remember_header.contains("Max-Age=2592000"));
+        assert!(remember_header.contains("Expires="));
         let cookie = kindle_test_cookie(&response);
         assert_ne!(cookie, guest_cookie);
         let response = client
