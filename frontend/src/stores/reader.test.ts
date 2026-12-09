@@ -283,6 +283,7 @@ describe('reader local txt chapters', () => {
       durChapterTitle: '新章节',
     }
     vi.mocked(getShelfBook).mockResolvedValue(serverBook)
+    vi.mocked(getBookInfo).mockResolvedValue({ ...staleBook, intro: '更新后的简介' })
     vi.mocked(getChapterList).mockResolvedValue([
       { title: '第1章', url: 'chapter-1', index: 0 },
       { title: '第2章', url: 'chapter-2', index: 1 },
@@ -291,18 +292,24 @@ describe('reader local txt chapters', () => {
       { title: '第5章', url: 'chapter-5', index: 4 },
       { title: '第6章', url: 'chapter-6', index: 5 },
     ])
+    vi.mocked(getBookContent).mockResolvedValue('第六章正文')
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue(null)
+    vi.mocked(setBrowserCachedChapter).mockResolvedValue(undefined)
+    useAppStore().setOnlineStatus(true)
     const readerStore = useReaderStore()
 
-    await readerStore.loadBook(staleBook)
+    await expect(readerStore.openBook(staleBook)).resolves.toBe(true)
 
     expect(getShelfBook).toHaveBeenCalledWith('book-1')
     expect(readerStore.book?.durChapterIndex).toBe(5)
     expect(readerStore.book?.durChapterPos).toBe(7200)
+    expect(readerStore.book?.intro).toBe('更新后的简介')
     expect(readerStore.currentIndex).toBe(5)
+    expect(readerStore.chapterScrollProgress).toBe(0.72)
     expect(getChapterList).toHaveBeenCalledWith(expect.objectContaining({
       bookUrl: 'book-1',
       bookSourceUrl: 'source-1',
-      book: serverBook,
+      book: expect.objectContaining({ bookUrl: 'book-1', intro: '更新后的简介' }),
     }))
   })
 
@@ -473,6 +480,115 @@ describe('reader local txt chapters', () => {
       book: expect.objectContaining({ bookUrl: 'book-restore' }),
       chapter: { title: '第1章', url: 'chapter-1', index: 0 },
       refresh: 0,
+    }))
+  })
+
+  it('keeps the selected book when restoring the last session returns late', async () => {
+    const lastBook: Book = { name: '上一本书', author: '', origin: 'source', bookUrl: 'last-book' }
+    const selectedBook: Book = { name: '点开的书', author: '', origin: 'source', bookUrl: 'selected-book' }
+    const lastChapters = [{ title: '旧书第一章', url: 'last-chapter', index: 0 }]
+    const selectedChapters = [
+      { title: '新书第一章', url: 'selected-chapter-1', index: 0 },
+      { title: '新书第二章', url: 'selected-chapter-2', index: 1 },
+    ]
+    localStorage.setItem('reader-last-session', JSON.stringify({
+      book: lastBook,
+      chapters: lastChapters,
+      currentIndex: 0,
+      chapterScrollProgress: 0,
+      updatedAt: 1_000,
+    }))
+    let finishRestore!: (book: Book) => void
+    vi.mocked(getShelfBook).mockImplementationOnce(() => new Promise((resolve) => {
+      finishRestore = resolve
+    })).mockResolvedValueOnce({ ...selectedBook, durChapterIndex: 1, durChapterPos: 3200 })
+    vi.mocked(getChapterList).mockResolvedValue(selectedChapters)
+    vi.mocked(getBookContent).mockImplementation(async ({ chapterUrl }) => `正文 ${chapterUrl}`)
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue(null)
+    vi.mocked(setBrowserCachedChapter).mockResolvedValue(undefined)
+    useAppStore().setOnlineStatus(true)
+    const store = useReaderStore()
+
+    const restore = store.restorePersistedSession()
+    await expect(store.openBook(selectedBook)).resolves.toBe(true)
+    finishRestore(lastBook)
+
+    await expect(restore).resolves.toBe(false)
+    expect(store.book?.bookUrl).toBe('selected-book')
+    expect(store.currentChapter?.url).toBe('selected-chapter-2')
+    expect(store.chapterScrollProgress).toBe(0.32)
+    expect(store.getPersistedReaderSession()?.book.bookUrl).toBe('selected-book')
+  })
+
+  it('ignores a different book returned by either lookup during an explicit open', async () => {
+    const selectedBook: Book = {
+      name: '点开的书', author: '', origin: 'source', bookUrl: 'selected-book', durChapterIndex: 1, durChapterPos: 4600,
+    }
+    const otherBook: Book = {
+      ...selectedBook, name: '上一本书', bookUrl: 'other-book', tocUrl: 'other-toc', durChapterIndex: 0, durChapterPos: 8500,
+    }
+    const chapters = [
+      { title: '第一章', url: 'selected-chapter-1', index: 0 },
+      { title: '第二章', url: 'selected-chapter-2', index: 1 },
+    ]
+    vi.mocked(getShelfBook).mockResolvedValue(otherBook)
+    vi.mocked(getBookInfo).mockResolvedValue(otherBook)
+    vi.mocked(getChapterList).mockResolvedValue(chapters)
+    vi.mocked(getBookContent).mockResolvedValue('点开的书的正文')
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue(null)
+    vi.mocked(setBrowserCachedChapter).mockResolvedValue(undefined)
+    useAppStore().setOnlineStatus(true)
+    const store = useReaderStore()
+
+    await expect(store.openBook(selectedBook)).resolves.toBe(true)
+
+    expect(getChapterList).toHaveBeenCalledWith(expect.objectContaining({ bookUrl: 'selected-book' }))
+    expect(getBookContent).toHaveBeenCalledWith(expect.objectContaining({
+      bookUrl: 'selected-book',
+      chapterUrl: 'selected-chapter-2',
+    }))
+    expect(store.book?.bookUrl).toBe('selected-book')
+    expect(store.currentIndex).toBe(1)
+    expect(store.chapterScrollProgress).toBe(0.46)
+  })
+
+  it('discards old chapter content when switching books before the request completes', async () => {
+    const lastBook: Book = { name: '上一本书', author: '', origin: 'source', bookUrl: 'last-book', durChapterIndex: 1 }
+    const selectedBook: Book = {
+      name: '点开的书', author: '', origin: 'source', bookUrl: 'selected-book', durChapterIndex: 0, durChapterPos: 4000,
+    }
+    const oldChapters = [
+      { title: '旧书第一章', url: 'last-chapter-1', index: 0 },
+      { title: '旧书第二章', url: 'last-chapter-2', index: 1 },
+    ]
+    const selectedChapters = [
+      { title: '新书第一章', url: 'selected-chapter-1', index: 0 },
+      { title: '新书第二章', url: 'selected-chapter-2', index: 1 },
+    ]
+    let finishOldChapter!: (content: string) => void
+    vi.mocked(getShelfBook).mockResolvedValueOnce(lastBook).mockResolvedValueOnce(selectedBook)
+    vi.mocked(getBookContent).mockImplementationOnce(() => new Promise((resolve) => {
+      finishOldChapter = resolve
+    })).mockResolvedValueOnce('新书正文')
+    vi.mocked(getChapterList).mockResolvedValueOnce(oldChapters).mockResolvedValueOnce(selectedChapters)
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue(null)
+    vi.mocked(setBrowserCachedChapter).mockResolvedValue(undefined)
+    useAppStore().setOnlineStatus(true)
+    const store = useReaderStore()
+
+    const oldLoad = store.openBook(lastBook)
+    await vi.waitFor(() => expect(getBookContent).toHaveBeenCalledTimes(1))
+    await expect(store.openBook(selectedBook)).resolves.toBe(true)
+    finishOldChapter('旧书正文')
+    await expect(oldLoad).resolves.toBe(false)
+
+    expect(store.book?.bookUrl).toBe('selected-book')
+    expect(store.currentChapter?.url).toBe('selected-chapter-1')
+    expect(store.chapterScrollProgress).toBe(0.4)
+    expect(store.content).toBe('新书正文')
+    expect(setBrowserCachedChapter).not.toHaveBeenCalledWith(expect.objectContaining({
+      bookUrl: 'selected-book',
+      chapterUrl: 'last-chapter-2',
     }))
   })
 

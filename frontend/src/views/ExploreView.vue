@@ -51,7 +51,7 @@
           />
         </div>
         
-        <div class="loading-state" v-if="store.loading">
+        <div class="loading-state" v-if="store.loading || openingBookUrl">
           <div class="spinner"></div>加载中...
         </div>
         
@@ -121,12 +121,9 @@ async function handleBookClick(book: Book | SearchBook) {
   openingBookUrl.value = b.bookUrl
 
   try {
-    const loadBookTask = readerStore.loadBook(b)
-    await router.push('/reader')
-    await loadBookTask
-    await readerStore.loadChapter(readerStore.currentIndex)
+    if (await readerStore.openBook(b)) await router.push('/reader')
   } finally {
-    openingBookUrl.value = ''
+    if (openingBookUrl.value === b.bookUrl) openingBookUrl.value = ''
   }
 }
 

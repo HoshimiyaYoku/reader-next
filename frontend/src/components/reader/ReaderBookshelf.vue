@@ -46,9 +46,7 @@ if (!store.books.length) {
 
 async function openBook(book: Book) {
   if (book.bookUrl !== readerStore.book?.bookUrl) {
-    readerStore.clear()
-    await readerStore.loadBook(book)
-    await readerStore.loadChapter(readerStore.currentIndex)
+    if (!await readerStore.openBook(book)) return
   }
   readerStore.closePanel()
 }

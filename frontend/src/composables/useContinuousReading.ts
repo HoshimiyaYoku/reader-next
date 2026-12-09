@@ -45,10 +45,13 @@ export function useContinuousReading(
   }
 
   async function buildContinuousChapter(index: number, forceRefresh = false) {
+    const book = store.book
     const chapter = store.chapters[index]
-    if (!chapter) return null
-    const chapterContent = await store.fetchChapterContent(index, forceRefresh)
-    if (chapterContent == null) return null
+    if (!book || !chapter) return null
+    const chapterContent = !forceRefresh && index === store.currentIndex && store.content
+      ? store.content
+      : await store.fetchChapterContent(index, forceRefresh)
+    if (store.book !== book || store.chapters[index] !== chapter || chapterContent == null) return null
     return {
       index,
       title: chapter.title,
@@ -84,14 +87,16 @@ export function useContinuousReading(
   async function initializeContinuousChapters(targetIndex = store.currentIndex, smooth = false) {
     if (!isContinuousMode.value || !store.chapters[targetIndex]) return
 
+    const book = store.book
     const current = await buildContinuousChapter(targetIndex)
-    if (!current) return
+    if (!current || store.book !== book) return
 
     continuousChapters.value = [current]
     const initialProgress = targetIndex === store.currentIndex ? store.chapterScrollProgress : 0
     setContinuousActiveChapter(targetIndex, current.content, initialProgress)
 
     await nextTick()
+    if (store.book !== book) return
     if (initialProgress <= 0) {
       scrollToContinuousChapter(targetIndex, smooth)
     }
@@ -103,7 +108,7 @@ export function useContinuousReading(
 
     void (async () => {
       const next = await buildContinuousChapter(nextIndex)
-      if (!next) return
+      if (!next || store.book !== book) return
       if (continuousChapters.value.some((chapter) => chapter.index === next.index)) return
       continuousChapters.value = [...continuousChapters.value, next]
     })()

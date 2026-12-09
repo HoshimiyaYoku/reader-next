@@ -32,7 +32,7 @@
 
       <BookGrid
         :books="filteredRecentBooks"
-        :loading="shelfStore.loading"
+        :loading="shelfStore.loading || !!openingBookUrl"
         empty-text="暂无最近阅读"
         :show-delete-action="true"
         @click="handleBookClick"
@@ -120,13 +120,12 @@ async function handleBookClick(book: Book | SearchBook) {
   openingBookUrl.value = currentBook.bookUrl
 
   try {
-    await shelfStore.moveBookToFront(currentBook.bookUrl).catch(() => undefined)
-    const loadBookTask = readerStore.loadBook(currentBook)
-    await router.push('/reader')
-    await loadBookTask
-    await readerStore.loadChapter(readerStore.currentIndex)
+    if (await readerStore.openBook(currentBook)) {
+      void shelfStore.moveBookToFront(currentBook.bookUrl).catch(() => undefined)
+      await router.push('/reader')
+    }
   } finally {
-    openingBookUrl.value = ''
+    if (openingBookUrl.value === currentBook.bookUrl) openingBookUrl.value = ''
   }
 }
 

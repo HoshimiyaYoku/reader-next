@@ -357,9 +357,7 @@ onUnmounted(() => {
 
 async function handleBookClick(book: Book | SearchBook) {
   const b = book as Book
-  if (b.origin && b.bookUrl) {
-    await readerStore.loadBook(b)
-    await readerStore.loadChapter(readerStore.currentIndex)
+  if (b.origin && b.bookUrl && await readerStore.openBook(b)) {
     router.push('/reader')
   }
 }

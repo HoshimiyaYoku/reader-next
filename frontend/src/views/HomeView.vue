@@ -126,7 +126,7 @@
           :books="shelfStore.filteredBooks"
           :edit-mode="shelfStore.editMode"
           :selected-urls="shelfStore.selectedBookUrls"
-          :loading="shelfStore.loading"
+          :loading="shelfStore.loading || !!openingBookUrl"
           :sortable="!shelfStore.editMode && !shelfStore.loading && !shelfStore.sorting && !shelfStore.isSearchMode"
           empty-text="书架空空如也，搜索添加新书吧"
         @click="handleBookClick"
@@ -223,9 +223,9 @@ onMounted(async () => {
     shelfStore.fetchBooks().catch(() => undefined),
     shelfStore.fetchGroups().catch(() => undefined),
   ])
-  if (!appStore.isOnline) {
+  if (!appStore.isOnline && !openingBookUrl.value && !readerStore.book && router.currentRoute.value.name === 'home') {
     const restored = await readerStore.restorePersistedSession()
-    if (restored) {
+    if (restored && !openingBookUrl.value && router.currentRoute.value.name === 'home') {
       appStore.showToast('已恢复最近阅读的离线章节', 'success')
       router.replace('/reader')
     }
@@ -283,13 +283,12 @@ async function handleBookClick(book: Book | SearchBook) {
   openingBookUrl.value = b.bookUrl
 
   try {
-    await shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
-    const loadBookTask = readerStore.loadBook(b)
-    await router.push('/reader')
-    await loadBookTask
-    await readerStore.loadChapter(readerStore.currentIndex)
+    if (await readerStore.openBook(b)) {
+      void shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
+      await router.push('/reader')
+    }
   } finally {
-    openingBookUrl.value = ''
+    if (openingBookUrl.value === b.bookUrl) openingBookUrl.value = ''
   }
 }
 

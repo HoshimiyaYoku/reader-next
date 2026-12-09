@@ -2474,6 +2474,7 @@ function clickZoneAction(zone: 'prev' | 'menu' | 'next') {
 
 function handleScroll() {
   hideSelectionMenu()
+  if (store.loading || pendingRestorePosition.value) return
   const container = scrollContainerRef.value
   if (container && isContinuousMode.value && continuousChapters.value.length) {
     if (Date.now() < suppressContinuousScrollSyncUntil) {
@@ -2951,11 +2952,13 @@ onMounted(async () => {
   appStore.startReadingSession()
   if (!store.book) {
     const restored = await store.restorePersistedSession()
-    if (!restored) {
+    if (!restored && !store.book && !store.loading) {
       router.replace('/')
       return
     }
-    appStore.showToast('已恢复最近阅读的离线章节', 'success')
+    if (restored) {
+      appStore.showToast(appStore.isOnline ? '已恢复最近阅读' : '已恢复最近阅读的离线章节', 'success')
+    }
   }
   loadSavedReadingPosition()
   window.addEventListener('keydown', handleKeydown)
@@ -3193,7 +3196,10 @@ watch(() => store.loading, (loading) => {
 })
 
 watch(() => store.book?.bookUrl, () => {
+  clearContinuousChapters()
+  pendingChapterNavigationFallback = null
   loadSavedReadingPosition()
+  scheduleRestoreReadingPosition()
   scheduleRefreshOfflineCacheState()
 })
 

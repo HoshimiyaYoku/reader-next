@@ -332,9 +332,8 @@ function readFileAsDataUrl(file: File) {
 async function startReading() {
   if (!props.book) return
   const b = props.book as Book
-  await shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
-  await readerStore.loadBook(b)
-  await readerStore.loadChapter(readerStore.currentIndex)
+  if (!await readerStore.openBook(b)) return
+  void shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
   close()
   router.push('/reader')
 }
@@ -342,9 +341,8 @@ async function startReading() {
 async function readChapter(index: number) {
   if (!props.book) return
   const b = props.book as Book
-  await shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
-  await readerStore.loadBook(b)
-  await readerStore.loadChapter(index)
+  if (!await readerStore.openBook(b, index)) return
+  void shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
   close()
   router.push('/reader')
 }

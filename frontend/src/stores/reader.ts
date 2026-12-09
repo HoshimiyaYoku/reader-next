@@ -213,6 +213,8 @@ export const useReaderStore = defineStore('reader', () => {
   const progressDirty = ref(false)
   const lastServerProgressKey = ref('')
   const knownProgressRevisions = new Map<string, number>()
+  // A new book selection invalidates restores and chapter requests already in flight.
+  let bookLoadVersion = 0
   let progressChangeVersion = 0
   let progressSaveQueue: Promise<void> = Promise.resolve()
   let lastProgressConflictKey = ''
@@ -457,10 +459,10 @@ export const useReaderStore = defineStore('reader', () => {
     return value < 1_000_000_000_000 ? value * 1000 : value
   }
 
-  async function resolveLatestShelfBook(localBook: Book) {
+  async function resolveLatestShelfBook(localBook: Book, version: number) {
     if (!localBook.bookUrl) return localBook
     const latest = await getShelfBook(localBook.bookUrl).catch(() => null)
-    if (!latest || latest.bookUrl !== localBook.bookUrl) return localBook
+    if (version !== bookLoadVersion || !latest || latest.bookUrl !== localBook.bookUrl) return localBook
     const shelfBook = shelfStore.books.find((item) => item.bookUrl === localBook.bookUrl)
     if (shelfBook) {
       Object.assign(shelfBook, latest)
@@ -596,46 +598,54 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   async function restorePersistedSession() {
+    if (loading.value) return false
     const session = getPersistedReaderSession()
     if (!session?.book || !session.chapters?.length) return false
 
+    const version = ++bookLoadVersion
     loading.value = true
-    let restoredBook = session.book
-    let restoredChapters = session.chapters
-    let nextIndex = Math.max(0, Math.min(session.currentIndex || 0, restoredChapters.length - 1))
-    let nextProgress = session.chapterScrollProgress || 0
-
-    const latestBook = await resolveLatestShelfBook(session.book)
-    if (
-      latestBook !== session.book
-      && normalizeProgressTimestamp(latestBook.durChapterTime) > normalizeProgressTimestamp(session.updatedAt)
-    ) {
-      restoredBook = latestBook
-      restoredChapters = await getChapterList({
-        bookUrl: latestBook.bookUrl,
-        bookSourceUrl: latestBook.origin,
-        book: latestBook,
-      }).catch(() => session.chapters)
-      nextIndex = Math.max(0, Math.min(restoredChapters.length - 1, latestBook.durChapterIndex || 0))
-      nextProgress = decodeServerProgress(latestBook.durChapterPos)
-    }
-
-    book.value = restoredBook
-    rememberProgressRevision(restoredBook.bookUrl, restoredBook.progressRevision)
-    currentIndex.value = nextIndex
-    chapters.value = restoredChapters
-    loadReadChapterHistory(restoredBook)
-
+    let restoredStateApplied = false
     try {
+      let restoredBook = session.book
+      let restoredChapters = session.chapters
+      let nextIndex = session.currentIndex || 0
+      let nextProgress = session.chapterScrollProgress || 0
+
+      const latestBook = await resolveLatestShelfBook(session.book, version)
+      if (version !== bookLoadVersion) return false
+      if (
+        latestBook !== session.book
+        && normalizeProgressTimestamp(latestBook.durChapterTime) > normalizeProgressTimestamp(session.updatedAt)
+      ) {
+        restoredBook = latestBook
+        restoredChapters = await getChapterList({
+          bookUrl: latestBook.bookUrl,
+          ...(latestBook.tocUrl ? { tocUrl: latestBook.tocUrl } : {}),
+          bookSourceUrl: latestBook.origin,
+          book: latestBook,
+        }).catch(() => session.chapters)
+        if (version !== bookLoadVersion) return false
+        nextIndex = latestBook.durChapterIndex || 0
+        nextProgress = decodeServerProgress(latestBook.durChapterPos)
+      }
+
+      nextIndex = Math.max(0, Math.min(nextIndex, restoredChapters.length - 1))
+      setBookState(restoredBook, restoredChapters, nextIndex)
+      restoredStateApplied = true
       const chapterContent = await fetchChapterContent(nextIndex)
-      if (chapterContent == null) return false
+      if (version !== bookLoadVersion) return false
+      if (chapterContent == null) {
+        clear()
+        return false
+      }
       setActiveChapterState(nextIndex, chapterContent, nextProgress)
       markChapterAsRead(nextIndex)
       return true
     } catch {
+      if (restoredStateApplied && version === bookLoadVersion) clear()
       return false
     } finally {
-      loading.value = false
+      if (version === bookLoadVersion) loading.value = false
     }
   }
 
@@ -1776,47 +1786,77 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /* ─── Book / chapter ops ─── */
-  async function loadBook(b: Book) {
-    loading.value = true
-    let latestBook = await resolveLatestShelfBook(b)
-    if (!isLocalTxtBook(latestBook)) {
-      const bookInfo = await getBookInfo(
-        latestBook.bookUrl,
-        latestBook.origin,
-        latestBook,
-      ).catch(() => null)
-      if (bookInfo) {
-        latestBook = { ...latestBook, ...bookInfo }
-      }
-    }
-    book.value = latestBook
-    rememberProgressRevision(latestBook.bookUrl, latestBook.progressRevision)
-    chapters.value = []
+  function setBookState(selectedBook: Book, chapterList: BookChapter[], index: number) {
+    stopAutoReading()
+    book.value = selectedBook
+    rememberProgressRevision(selectedBook.bookUrl, selectedBook.progressRevision)
+    chapters.value = chapterList
+    currentIndex.value = index
     content.value = ''
-    appStore.markBookOpened(latestBook.bookUrl)
-    currentIndex.value = latestBook.durChapterIndex || 0
     chapterScrollProgress.value = 0
     preloadedContent.value.clear()
-    loadReadChapterHistory(latestBook)
+    loadReadChapterHistory(selectedBook)
     progressDirty.value = false
     lastServerProgressKey.value = ''
+  }
+
+  async function loadBook(b: Book, version: number) {
+    loading.value = true
     chaptersLoading.value = true
     try {
-      chapters.value = await getChapterList({
-        bookUrl: latestBook.bookUrl,
-        ...(latestBook.tocUrl ? { tocUrl: latestBook.tocUrl } : {}),
-        bookSourceUrl: latestBook.origin,
-        book: latestBook,
-      })
-      if (chapters.value.length) {
-        currentIndex.value = Math.max(0, Math.min(currentIndex.value, chapters.value.length - 1))
+      const shelfBook = await resolveLatestShelfBook(b, version)
+      if (version !== bookLoadVersion) return false
+      let selectedBook = shelfBook
+      if (!isLocalTxtBook(shelfBook)) {
+        const bookInfo = await getBookInfo(shelfBook.bookUrl, shelfBook.origin, shelfBook).catch(() => null)
+        if (version !== bookLoadVersion) return false
+        if (bookInfo?.bookUrl === shelfBook.bookUrl) {
+          // Book details may update the catalog URL. Progress comes from the shelf lookup.
+          selectedBook = {
+            ...shelfBook,
+            ...bookInfo,
+            durChapterIndex: shelfBook.durChapterIndex,
+            durChapterPos: shelfBook.durChapterPos,
+            durChapterTime: shelfBook.durChapterTime,
+            durChapterTitle: shelfBook.durChapterTitle,
+            progressRevision: shelfBook.progressRevision,
+          }
+        }
       }
-      saveReaderSession()
+      const chapterList = await getChapterList({
+        bookUrl: selectedBook.bookUrl,
+        ...(selectedBook.tocUrl ? { tocUrl: selectedBook.tocUrl } : {}),
+        bookSourceUrl: selectedBook.origin,
+        book: selectedBook,
+      })
+      if (version !== bookLoadVersion) return false
+      const index = Math.max(0, Math.min(selectedBook.durChapterIndex || 0, chapterList.length - 1))
+      setBookState(selectedBook, chapterList, index)
+      appStore.markBookOpened(selectedBook.bookUrl)
+      return true
     } catch (error) {
+      if (version !== bookLoadVersion) return false
       loading.value = false
       throw error
     } finally {
-      chaptersLoading.value = false
+      if (version === bookLoadVersion) chaptersLoading.value = false
+    }
+  }
+
+  async function openBook(selectedBook: Book, chapterIndex?: number) {
+    const version = ++bookLoadVersion
+    try {
+      if (!(await loadBook(selectedBook, version)) || version !== bookLoadVersion) return false
+      const index = chapterIndex ?? currentIndex.value
+      if (!chapters.value[index]) throw new Error('暂无可阅读的章节')
+      const loaded = await loadChapter(index)
+      return loaded && version === bookLoadVersion
+    } catch (error) {
+      if (version === bookLoadVersion) {
+        loading.value = false
+        appStore.showToast((error as Error).message || '打开书籍失败', 'error')
+      }
+      return false
     }
   }
 
@@ -1863,6 +1903,7 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   async function flushProgressToServer(force = false) {
+    if (loading.value) return
     const payload = currentServerProgressPayload()
     if (!payload) return
     const nextKey = progressPayloadKey(payload)
@@ -1871,6 +1912,7 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   function flushProgressToServerKeepalive(force = false) {
+    if (loading.value) return
     const payload = currentServerProgressPayload()
     if (!payload || typeof fetch === 'undefined') return
     const nextKey = progressPayloadKey(payload)
@@ -1904,20 +1946,26 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   async function fetchChapterContent(index: number, forceRefresh = false) {
-    if (!book.value || !chapters.value[index]) return null
+    const selectedBook = book.value
+    const chapter = chapters.value[index]
+    if (chaptersLoading.value || !selectedBook || !chapter) return null
+    const version = bookLoadVersion
+    const nextChapterUrl = chapters.value[index + 1]?.url
+    const isCurrentChapterRequest = () => (
+      version === bookLoadVersion && book.value === selectedBook && chapters.value[index] === chapter
+    )
 
     if (!forceRefresh && preloadedContent.value.has(index)) {
       return preloadedContent.value.get(index) || null
     }
 
-    const chapter = chapters.value[index]
-
-    const isLocalTxt = isLocalTxtBook(book.value)
+    const isLocalTxt = isLocalTxtBook(selectedBook)
     const useBrowserCache = !isLocalTxt
     const browserCached = useBrowserCache
-      ? await getBrowserCachedChapter(book.value.bookUrl, chapter.url).catch(() => null)
+      ? await getBrowserCachedChapter(selectedBook.bookUrl, chapter.url).catch(() => null)
       : null
 
+    if (!isCurrentChapterRequest()) return null
     if (!forceRefresh && browserCached) {
       return browserCached
     }
@@ -1933,14 +1981,15 @@ export const useReaderStore = defineStore('reader', () => {
     try {
       chapterContent = await getBookContent({
         chapterUrl: chapter.url,
-        bookUrl: book.value.bookUrl,
-        bookSourceUrl: book.value.origin,
-        book: book.value,
+        bookUrl: selectedBook.bookUrl,
+        bookSourceUrl: selectedBook.origin,
+        book: selectedBook,
         chapter,
-        nextChapterUrl: chapters.value[index + 1]?.url,
+        nextChapterUrl,
         refresh: forceRefresh ? 1 : 0,
       })
     } catch (error) {
+      if (!isCurrentChapterRequest()) return null
       if (browserCached) {
         appStore.showToast('网络请求失败，已切换到本地缓存章节', 'warning')
         return browserCached
@@ -1950,56 +1999,66 @@ export const useReaderStore = defineStore('reader', () => {
 
     if (useBrowserCache) {
       await setBrowserCachedChapter({
-        bookUrl: book.value.bookUrl,
+        bookUrl: selectedBook.bookUrl,
         chapterUrl: chapter.url,
         chapterTitle: chapter.title,
         content: chapterContent,
       }).catch(() => undefined)
     }
 
-    return chapterContent
+    return isCurrentChapterRequest() ? chapterContent : null
   }
 
   async function loadChapter(index: number, forceRefresh = false) {
-    if (!book.value || !chapters.value[index]) return
+    const selectedBook = book.value
+    const chapter = chapters.value[index]
+    if (chaptersLoading.value || !selectedBook || !chapter) return false
+    const version = bookLoadVersion
 
     loading.value = true
     try {
       const chapterContent = await fetchChapterContent(index, forceRefresh)
-      if (chapterContent == null) return
+      if (version !== bookLoadVersion || chapters.value[index] !== chapter || chapterContent == null) return false
 
-      const previousSavedIndex = book.value.durChapterIndex ?? 0
-      const previousSavedProgress = decodeServerProgress(book.value.durChapterPos)
+      const previousSavedIndex = selectedBook.durChapterIndex ?? 0
+      const previousSavedProgress = decodeServerProgress(selectedBook.durChapterPos)
       const isOpeningSavedChapter = !forceRefresh && index === previousSavedIndex
       const initialProgress = isOpeningSavedChapter ? previousSavedProgress : 0
 
       setActiveChapterState(index, chapterContent, initialProgress)
       markChapterAsRead(index)
-      appStore.markChapterRead(book.value.bookUrl, index, chapters.value.length)
+      appStore.markChapterRead(selectedBook.bookUrl, index, chapters.value.length)
 
       if (!isOpeningSavedChapter) {
         await persistProgress(index, 0)
       }
 
+      if (version !== bookLoadVersion) return false
       if (config.enablePreload) {
-        setTimeout(() => preloadAroundChapter(index), forceRefresh ? 1500 : 1000)
+        setTimeout(() => {
+          if (version === bookLoadVersion) void preloadAroundChapter(index)
+        }, forceRefresh ? 1500 : 1000)
       }
+      return true
     } finally {
-      loading.value = false
+      if (version === bookLoadVersion) loading.value = false
     }
   }
 
   async function preloadAroundChapter(index: number) {
     if (!book.value || !config.enablePreload) return
+    const version = bookLoadVersion
     const targets = [index + 1, index + 2, index - 1]
       .filter((target, pos, list) => target >= 0 && target < chapters.value.length && list.indexOf(target) === pos)
     for (const target of targets) {
+      if (version !== bookLoadVersion) return
       await preloadNextChapter(target)
     }
   }
 
   async function preloadNextChapter(index: number) {
     if (!book.value || !config.enablePreload || index >= chapters.value.length || preloadedContent.value.has(index)) return
+    const version = bookLoadVersion
     
     // Keep max 3 preloaded chapters
     if (preloadedContent.value.size > 3) {
@@ -2009,7 +2068,7 @@ export const useReaderStore = defineStore('reader', () => {
 
     try {
       const res = await fetchChapterContent(index)
-      if (!res) return
+      if (!res || version !== bookLoadVersion) return
       preloadedContent.value.set(index, res)
     } catch { /* ignore */ }
   }
@@ -2043,6 +2102,7 @@ export const useReaderStore = defineStore('reader', () => {
   /* ─── Switch Source ─── */
   async function switchSource(newUrl: string, sourceUrl: string) {
     if (!book.value) return
+    const version = ++bookLoadVersion
     const previousChapterTitle = currentChapter.value?.title || book.value.durChapterTitle
     const previousIndex = currentIndex.value
     const previousProgress = chapterScrollProgress.value
@@ -2053,54 +2113,61 @@ export const useReaderStore = defineStore('reader', () => {
         newUrl,
         bookSourceUrl: sourceUrl,
       })
-      if (!updatedBook) return null
+      if (!updatedBook || version !== bookLoadVersion) return null
 
-      await loadBook(updatedBook)
+      if (!(await loadBook(updatedBook, version)) || version !== bookLoadVersion) return null
       const targetIndex = resolveChapterIndexByTitle(
         chapters.value,
         previousChapterTitle,
         typeof updatedBook.durChapterIndex === 'number' ? updatedBook.durChapterIndex : previousIndex,
       )
-      await loadChapter(targetIndex)
+      if (!(await loadChapter(targetIndex)) || version !== bookLoadVersion) return null
       setChapterScrollProgress(previousProgress)
       await shelfStore.fetchBooks().catch(() => undefined)
       return updatedBook
     } finally {
-      loading.value = false
+      if (version === bookLoadVersion) loading.value = false
     }
   }
 
   async function refreshContent() {
+    if (chaptersLoading.value) return
     if (!book.value || !chapters.value[currentIndex.value]) return
+    const version = bookLoadVersion
+    const index = currentIndex.value
     loading.value = true
     try {
-      const chapterContent = await fetchChapterContent(currentIndex.value, true)
-      if (chapterContent == null) return
-      setActiveChapterState(currentIndex.value, chapterContent, chapterScrollProgress.value)
-      void preloadAroundChapter(currentIndex.value)
+      const chapterContent = await fetchChapterContent(index, true)
+      if (version !== bookLoadVersion || index !== currentIndex.value || chapterContent == null) return
+      setActiveChapterState(index, chapterContent, chapterScrollProgress.value)
+      void preloadAroundChapter(index)
     } finally {
-      loading.value = false
+      if (version === bookLoadVersion) loading.value = false
     }
   }
 
   async function refreshChapters() {
     if (!book.value) return
+    const version = bookLoadVersion
     chaptersLoading.value = true
     try {
       preloadedContent.value.clear()
-      chapters.value = await getChapterList({
+      const chapterList = await getChapterList({
         bookUrl: book.value.bookUrl,
         ...(book.value.tocUrl ? { tocUrl: book.value.tocUrl } : {}),
         bookSourceUrl: book.value.origin,
         book: book.value,
         refresh: 1,
       })
+      if (version !== bookLoadVersion) return
+      chapters.value = chapterList
+      chaptersLoading.value = false
       const targetIndex = Math.max(0, Math.min(chapters.value.length - 1, currentIndex.value))
       if (chapters.value[targetIndex]) {
         await loadChapter(targetIndex, true)
       }
     } finally {
-      chaptersLoading.value = false
+      if (version === bookLoadVersion) chaptersLoading.value = false
     }
   }
 
@@ -2116,8 +2183,8 @@ export const useReaderStore = defineStore('reader', () => {
       const completedBook = book.value ? { ...book.value } : null
       const completedChapter = currentChapter.value ? { ...currentChapter.value } : null
       const completedContent = content.value
-      await loadChapter(currentIndex.value + 1)
-      if (completedBook && completedChapter && completedContent) {
+      const loaded = await loadChapter(currentIndex.value + 1)
+      if (loaded && completedBook && completedChapter && completedContent) {
         void (async () => {
           const loadedMemory = (await aiBookStore.load(completedBook).catch(() => null)) as { enabled?: boolean } | null
           if (!loadedMemory || !loadedMemory.enabled) return null
@@ -2185,11 +2252,15 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   function clear() {
+    bookLoadVersion += 1
     book.value = null
     chapters.value = []
     content.value = ''
     currentIndex.value = 0
     chapterScrollProgress.value = 0
+    loading.value = false
+    chaptersLoading.value = false
+    preloadedContent.value.clear()
     readChapterKeys.value = new Set()
     stopAutoReading()
   }
@@ -2228,7 +2299,7 @@ export const useReaderStore = defineStore('reader', () => {
   return {
     book, chapters, currentIndex, content, loading, chaptersLoading,
     currentChapter, hasNext, hasPrev, readingProgress,
-      loadBook, loadChapter, fetchChapterContent, setActiveChapterState, refreshContent, nextChapter, prevChapter, clear,
+      openBook, loadChapter, fetchChapterContent, setActiveChapterState, refreshContent, nextChapter, prevChapter, clear,
       chapterScrollProgress, setChapterScrollProgress,
       getPersistedReaderSession, restorePersistedSession,
       persistProgress, flushProgressToServer, flushProgressToServerKeepalive,
