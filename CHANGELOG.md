@@ -1,11 +1,39 @@
 # Changelog
 
-## Unreleased
+## v1.0.31 - 2026-12-14
 
-- 安全修复：书源登录 HTML 不再通过同源 `srcdoc` 执行；远程登录页只经认证代理加载，iframe 禁用同源访问并限制表单、脚本和弹窗能力。
+- 依赖安全修复：serde_json 升级到 1.0.157，修复 RUSTSEC-2026-0649、RUSTSEC-2026-0650、RUSTSEC-2026-0659。
+- 新增 PR 与 Issue 模板，规范贡献流程。
+- README 与实际发布版本对齐，移除生成标记注释。
+- 版本文件对齐：`Cargo.toml`、`Cargo.lock`、`frontend`、`tests/e2e` 的版本号从滞留的 1.0.25 统一为 1.0.31，修复镜像内程序版本显示为旧版本号的问题。
+- CHANGELOG 补齐 v1.0.24、v1.0.25、v1.0.29、v1.0.30 的断档章节。
+
+## v1.0.30 - 2026-11-27
+
+- 构建产物恢复正确的 MIME 类型：在安全响应头中间件里对扁平 `/assets/<file>.<ext>` 路径显式设置 Content-Type，不再依赖 tower-http 的 mime_guess。
+- MIME 覆盖仅限第一方构建产物：WebDAV 路径（PROPFIND multistatus XML）与用户上传的嵌套资源不再被扩展名匹配误伤。
+- 回退 tower-http 到 0.5，避免其重新解析锁文件后把 libsqlite3-sys 降到带 RUSTSEC-2026-0459 的 0.37；同步升级 sqlx 0.9.1、cookie 0.18.3、url 2.5.9，修复 RUSTSEC-2026-0594、RUSTSEC-2026-0592。
+
+## v1.0.29 - 2026-11-27
+
+- 书源登录安全修复：书源登录 HTML 不再通过同源 `srcdoc` 执行；远程登录页只经认证代理加载，iframe 禁用同源访问并限制表单、脚本和弹窗能力。
 - 服务端书源 JavaScript 增加 5 秒执行中断和全局并发上限，恶意死循环不再无限占用 CPU。
 - 登录会话改为仅依赖 HttpOnly Cookie；Cookie 使用 `SameSite=Strict`，认证响应设置 `Cache-Control: no-store`，并不再读取旧浏览器 localStorage 中的 access token 或 secure key。
 - `SECURE_KEY`、`INVITE_CODE` 增加最小长度校验，邀请码改为恒定时间比较。
+- SPA 静态资源恢复正确的 Content-Type：安全响应头不再对构建产物强制 `application/octet-stream`。
+- 防止重定向/DNS 层面的 SSRF 绕过；WebDAV XML 输出转义；HTTPS 部署与备份默认值加固；明确上游归属说明。
+- 同步各包版本号，修正发布与镜像引用文档。
+
+## v1.0.25 - 2026-11-01
+
+- 安全与部署默认值加固：Cookie 认证与 AI 生成错误保留相关的测试断言对齐。
+- 升级带已知漏洞的 Rust 依赖：完成 quick-xml 0.42 迁移（含 EPUB 解析适配），过滤 lopdf 有损字形占位符。
+- 升级 npm 生产依赖并清理依赖审计告警，锁文件在支持范围内更新。
+
+## v1.0.24 - 2026-09-23
+
+- 字体回退修复：字体预设加入 Android 兼容回退；宋体预设新增思源宋体 SC（Source Han Serif SC）。
+- HTTP 连接池复用、章节生成后台任务超时保护、CI 与集成测试修复，功能内容与 v1.0.22 / v1.0.23 章节所述一致。
 
 ## v1.0.23 - 2026-09-23
 
