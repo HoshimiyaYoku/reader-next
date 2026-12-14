@@ -16,7 +16,7 @@ Reader Next 是一个面向自用与二次开发的阅读 3.0 服务端：Rust �
 1. [hectorqin/reader](https://github.com/hectorqin/reader) 提供了重要的阅读服务能力与项目基础。
 2. [givenge/reader-rust](https://github.com/givenge/reader-rust) 进行了 Rust 服务端方向的探索与实现。
 3. [Maple0517/reader-next](https://github.com/Maple0517/reader-next) 在此基础上继续维护，并发展了当前 Reader Next 的主体架构和大量功能。
-4. 本仓库 [HoshimiyaYoku/reader-next](https://github.com/HoshimiyaYoku/reader-next) 基于上述成果，继续加入个人需要的增强和兼容性修复。
+4. 本仓库 [shuiyind/reader-next](https://github.com/shuiyind/reader-next) 基于上述成果，继续加入个人需要的增强和兼容性修复。
 
 感谢所有原作者、维护者、贡献者、问题反馈者和书源作者。没有这些上游工作，就没有本仓库。
 
@@ -61,7 +61,7 @@ Reader Next 是一个面向自用与二次开发的阅读 3.0 服务端：Rust �
 
 相对于 fork 时的上游版本，本仓库近期主要增加或改进了：
 
-当前稳定版本为 [v1.0.30](https://github.com/shuiyind/reader-next/tree/v1.0.30)。
+当前稳定版本为 [v1.0.31](https://github.com/shuiyind/reader-next/tree/v1.0.31)。
 
 - 改善 iOS 添加到主屏幕后启动时的安全区域与底部空白问题。
 - 增加“搜索更多”能力，允许继续扩大搜索范围和深度。
@@ -86,12 +86,12 @@ Reader Next 是一个面向自用与二次开发的阅读 3.0 服务端：Rust �
 - 安全加固：书源登录预览改为经认证代理加载的沙箱 iframe，不再同源执行远程 HTML；书源 JS 脚本增加执行超时与并发上限；登录会话仅依赖 HttpOnly Cookie，安全密钥不再写入浏览器 localStorage。
 - 前端构建产物按正确的 MIME 类型提供，JS/CSS 等静态资源不再被当作 octet-stream；移除存在安全公告的 libsqlite3 依赖。
 
-完整变化以 [Releases](https://github.com/HoshimiyaYoku/reader-next/releases) 和 Git 提交记录为准。
+完整变化以 [Releases](https://github.com/shuiyind/reader-next/releases) 和 Git 提交记录为准。
 
 ## 使用入口
 
-- 当前仓库：https://github.com/HoshimiyaYoku/reader-next
-- 版本发布：https://github.com/HoshimiyaYoku/reader-next/releases
+- 当前仓库：https://github.com/shuiyind/reader-next
+- 版本发布：https://github.com/shuiyind/reader-next/releases
 - Docker 镜像：`ghcr.io/shuiyind/reader-next`
 - 上游文档站：https://maple0517.github.io/reader-next/
 
