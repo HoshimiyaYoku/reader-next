@@ -61,13 +61,7 @@ Reader Next 是一个面向自用与二次开发的阅读 3.0 服务端：Rust �
 
 相对于 fork 时的上游版本，本仓库近期主要增加或改进了：
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:be406007cf38cc41cf38890e8424529e25929d02da72e39a3cabb79bc09c28b8 -->
-
-当前稳定版本为 [v1.0.25](https://github.com/shuiyind/reader-next/tree/v1.0.25)。
-
-<!-- /coderabbit-ai-generated:v1 -->
+当前稳定版本为 [v1.0.30](https://github.com/shuiyind/reader-next/tree/v1.0.30)。
 
 - 改善 iOS 添加到主屏幕后启动时的安全区域与底部空白问题。
 - 增加“搜索更多”能力，允许继续扩大搜索范围和深度。
@@ -89,6 +83,8 @@ Reader Next 是一个面向自用与二次开发的阅读 3.0 服务端：Rust �
 - 听书增加音量、自定义 1–1440 分钟定时停止与远程语音双缓冲，跨页时保持完整段落连续播放。
 - 浏览器章节缓存默认限制为 200 MiB/30 天；服务端章节缓存默认限制为 1 GiB/30 天，并按最近使用时间自动清理。
 - 手机目录提供明确的刷新入口，并使用书籍真实 `tocUrl` 刷新。
+- 安全加固：书源登录预览改为经认证代理加载的沙箱 iframe，不再同源执行远程 HTML；书源 JS 脚本增加执行超时与并发上限；登录会话仅依赖 HttpOnly Cookie，安全密钥不再写入浏览器 localStorage。
+- 前端构建产物按正确的 MIME 类型提供，JS/CSS 等静态资源不再被当作 octet-stream；移除存在安全公告的 libsqlite3 依赖。
 
 完整变化以 [Releases](https://github.com/HoshimiyaYoku/reader-next/releases) 和 Git 提交记录为准。
 
